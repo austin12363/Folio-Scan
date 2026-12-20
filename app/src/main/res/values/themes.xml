@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FolioScan" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/uncoated_ground</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <color name="uncoated_ground">#F5F4F6</color>
+    <color name="darkroom_ground">#131517</color>
+</resources>

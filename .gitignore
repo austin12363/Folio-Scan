@@ -1,0 +1,30 @@
+# Keystores & local secrets
+*.jks
+*.keystore
+keystore.properties
+local.properties
+
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+captures/
+*.apk
+*.aab
+
+# IDE & agent metadata
+.idea/
+*.iml
+.DS_Store
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/reference/
+.agent/
+
+# Downloaded native dependencies & local weights
+third_party/
+*.gguf
+*.onnx
+*.part
+.kotlin/
+.cxx/

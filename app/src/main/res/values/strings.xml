@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FolioScan</string>
+    <string name="ocr_notification_channel_name">Offline OCR Processing</string>
+    <string name="ocr_notification_channel_description">Progress updates for local document layout and OCR extraction</string>
+</resources>

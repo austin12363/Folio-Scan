@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle registration crosshairs framing the Proof Plate -->
+    <path
+        android:pathData="M29,28h5M31.5,25.5v5M74,28h5M76.5,25.5v5M29,80h5M31.5,77.5v5"
+        android:strokeColor="#C9C7C4"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="square" />
+
+    <!-- Primary Proof Plate (#16181A) -->
+    <path
+        android:fillColor="#16181A"
+        android:pathData="M34,30h36v48h-36z" />
+
+    <!-- Crisp uncoated-stock hairline proof rules inside the plate -->
+    <path
+        android:pathData="M41,40h22"
+        android:strokeColor="#F5F4F6"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="square" />
+    <path
+        android:pathData="M41,47h16M41,53h22M41,59h13"
+        android:strokeColor="#C9C7C4"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="square" />
+
+    <!-- Plate table / equation rule mark -->
+    <path
+        android:pathData="M41,66h17v5h-17z"
+        android:strokeColor="#F5F4F6"
+        android:strokeWidth="1.2" />
+
+    <!-- Periwinkle Local Proof Seal (#DCDDF3) -->
+    <path
+        android:fillColor="#DCDDF3"
+        android:strokeColor="#16181A"
+        android:strokeWidth="2"
+        android:pathData="M68,61 A10,10 0 1,1 67.99,61 Z" />
+    <path
+        android:pathData="M64,71l2.8,2.8 5.2,-5.6"
+        android:strokeColor="#16181A"
+        android:strokeWidth="2"
+        android:strokeLineCap="square"
+        android:strokeLineJoin="miter" />
+</vector>

@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-20T09:10:00Z",
+  "title": "Design System: FolioScan",
+  "extensions": {
+    "colorMeta": {
+      "uncoated-stock": {
+        "role": "neutral",
+        "displayName": "Uncoated Stock",
+        "canonical": "#f5f4f6",
+        "tonalRamp": ["#201f22", "#3a383e", "#5b5861", "#807c87", "#a6a3ac", "#c8c6cc", "#e2e1e5", "#f5f4f6"]
+      },
+      "plate-ink": {
+        "role": "primary",
+        "displayName": "Plate Ink",
+        "canonical": "#16181a",
+        "tonalRamp": ["#16181a", "#26292d", "#3e4248", "#5b6069", "#7e838c", "#a5a9b0", "#cfd2d6", "#ececef"]
+      },
+      "verification-seal": {
+        "role": "secondary",
+        "displayName": "Verification Seal",
+        "canonical": "#dcddf3",
+        "tonalRamp": ["#202238", "#35385c", "#4e5384", "#6e73a8", "#9398c8", "#b8bce0", "#dcddf3", "#f0f1fa"]
+      },
+      "hairline-rule": {
+        "role": "neutral",
+        "displayName": "Hairline Rule",
+        "canonical": "#c9c7c4",
+        "tonalRamp": ["#262523", "#44423f", "#64615d", "#85827d", "#a6a39e", "#c9c7c4", "#e0dfdd", "#f2f1f0"]
+      },
+      "verified-pass": {
+        "role": "tertiary",
+        "displayName": "Verified Pass",
+        "canonical": "#1e6b4b",
+        "tonalRamp": ["#0f2f22", "#174b36", "#1e6b4b", "#2d8c64", "#48ad82", "#74c9a4", "#a9e2c9", "#e6f2ec"]
+      },
+      "caution-ink": {
+        "role": "tertiary",
+        "displayName": "Caution Ink",
+        "canonical": "#8f5100",
+        "tonalRamp": ["#331d00", "#593300", "#8f5100", "#ba6e0c", "#d9912b", "#ebb25c", "#f5d39b", "#fbf1e1"]
+      },
+      "error-ink": {
+        "role": "tertiary",
+        "displayName": "Error Ink",
+        "canonical": "#b42318",
+        "tonalRamp": ["#3b0c09", "#69140e", "#911c14", "#b42318", "#d94236", "#e87268", "#f4aea8", "#fceceb"]
+      },
+      "darkroom-ground": {
+        "role": "neutral",
+        "displayName": "Darkroom Ground",
+        "canonical": "#131517",
+        "tonalRamp": ["#131517", "#1b1e21", "#2a2e33", "#40454c", "#5d646d", "#838a94", "#b0b5bc", "#eeedf0"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "FolioScan library wordmark only." },
+      "headline": { "displayName": "Headline", "purpose": "Section headings and companion spec titles." },
+      "title": { "displayName": "Title", "purpose": "Screen headers and scan plate row titles." },
+      "body": { "displayName": "Body", "purpose": "Readable UI prose and extracted document text." },
+      "label-mono": { "displayName": "Label Mono", "purpose": "Tabular uppercase telemetry, indices, badges, and buttons." },
+      "math": { "displayName": "Math", "purpose": "Typeset academic equations and inline mathematical notation (Cambria Math, Georgia, serif)." }
+    },
+    "shadows": [
+      { "name": "none", "value": "none", "purpose": "Default flat hairline hierarchy across lists, plates, and tables." },
+      { "name": "fab-lift", "value": "0 8px 22px -6px rgba(22, 24, 26, 0.32)", "purpose": "Rectangular Scan Paper FAB floating above scrolling rows." },
+      { "name": "snackbar-lift", "value": "0 10px 24px rgba(0, 0, 0, 0.24)", "purpose": "Transient feedback snackbar anchored above bottom navigation." }
+    ],
+    "motion": [
+      { "name": "ease-proof", "value": "cubic-bezier(0.19, 1, 0.22, 1)", "purpose": "Exponential ease-out for bottom sheets and extraction boxes." },
+      { "name": "seal-rotation", "value": "28s linear infinite", "purpose": "Subtle circular textPath rotation on LOCAL PROOF seal (paused under reduced motion)." }
+    ],
+    "breakpoints": [
+      { "name": "android-phone", "value": "390px" },
+      { "name": "spec-stack", "value": "960px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Plate Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Sharp 0px rectangular ink action used for Export .DOCX and primary confirmation.",
+      "html": "<button class=\"ds-btn-primary\">EXPORT .DOCX</button>",
+      "css": ".ds-btn-primary { min-height: 48px; padding: 0 18px; border: 1px solid #16181a; border-radius: 0; background: #16181a; color: #f5f4f6; font-family: 'Roboto Mono', ui-monospace, monospace; font-size: 11.5px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer; transition: opacity 0.14s ease; } .ds-btn-primary:hover { opacity: 0.9; } .ds-btn-primary:focus-visible { outline: 2px solid #16181a; outline-offset: 2px; } .ds-btn-primary:active { transform: scale(0.98); }"
+    },
+    {
+      "name": "Secondary Outline Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "1px ink outline action paired beside primary buttons for .MD export or Replay.",
+      "html": "<button class=\"ds-btn-outline\">EXPORT .MD</button>",
+      "css": ".ds-btn-outline { min-height: 48px; padding: 0 18px; border: 1px solid #16181a; border-radius: 0; background: transparent; color: #16181a; font-family: 'Roboto Mono', ui-monospace, monospace; font-size: 11.5px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer; transition: background 0.14s ease; } .ds-btn-outline:hover { background: #faf9fb; } .ds-btn-outline:focus-visible { outline: 2px solid #16181a; outline-offset: 2px; }"
+    },
+    {
+      "name": "Scan Paper FAB",
+      "kind": "button",
+      "refersTo": "fab-scan",
+      "description": "Primary Library action anchored above the Material 3 bottom navigation bar.",
+      "html": "<button class=\"ds-fab\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\"><path d=\"M14.5 4h-5L7 7H4v12h16V7h-3l-2.5-3z\"/><circle cx=\"12\" cy=\"13\" r=\"3\"/></svg><span>SCAN PAPER</span></button>",
+      "css": ".ds-fab { min-height: 52px; padding: 0 20px; border: none; border-radius: 0; background: #16181a; color: #f5f4f6; font-family: 'Roboto Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.1em; display: inline-flex; align-items: center; gap: 9px; box-shadow: 0 8px 22px -6px rgba(22,24,26,0.32); cursor: pointer; } .ds-fab:hover { opacity: 0.92; } .ds-fab:focus-visible { outline: 2px solid #16181a; outline-offset: 2px; }"
+    },
+    {
+      "name": "Verification Seal Badge",
+      "kind": "chip",
+      "refersTo": "seal-badge",
+      "description": "Compact periwinkle verification status tag beside scan plate rows.",
+      "html": "<span class=\"ds-seal-badge\">PASS</span>",
+      "css": ".ds-seal-badge { display: inline-block; padding: 4px 8px; background: #dcddf3; color: #16181a; border: 1px solid #b5b8de; font-family: 'Roboto Mono', ui-monospace, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }"
+    },
+    {
+      "name": "Underlined Search Input",
+      "kind": "input",
+      "description": "Hairline-underlined archive filter replacing rounded search pills.",
+      "html": "<div class=\"ds-search\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#16181a\" stroke-width=\"1.6\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><input type=\"text\" placeholder=\"Filter archive by title or token\"/></div>",
+      "css": ".ds-search { display: flex; align-items: center; gap: 8px; min-height: 44px; border-bottom: 1px solid #16181a; background: transparent; } .ds-search input { width: 100%; border: none; background: transparent; color: #16181a; font-family: 'Public Sans', sans-serif; font-size: 13.5px; outline: none; } .ds-search input::placeholder { color: #4e525a; }"
+    },
+    {
+      "name": "Crosshair Plate Row",
+      "kind": "card",
+      "description": "Hairline-separated library entry pairing a + corner-registered thumbnail with tabular mono fidelity tokens.",
+      "html": "<button class=\"ds-plate-row\"><span class=\"ds-thumb\"></span><span class=\"ds-copy\"><span class=\"ds-idx\">PL. 01 · 4 PAGES</span><span class=\"ds-title\">Thermodynamics Lab Report</span><span class=\"ds-meta\">4×4 SPAN · 14 EQ · OMML</span></span><span class=\"ds-badge\">PASS</span></button>",
+      "css": ".ds-plate-row { width: 100%; border: none; border-bottom: 1px solid #c9c7c4; background: transparent; color: #16181a; padding: 14px 0; display: grid; grid-template-columns: 52px 1fr auto; gap: 12px; align-items: center; text-align: left; cursor: pointer; } .ds-plate-row:hover { background: rgba(22,24,26,0.03); } .ds-plate-row:focus-visible { outline: 2px solid #16181a; outline-offset: 2px; } .ds-thumb { width: 52px; height: 64px; background: #fff; border: 1px solid #c9c7c4; } .ds-copy { display: flex; flex-direction: column; gap: 2px; } .ds-idx, .ds-meta { font-family: 'Roboto Mono', monospace; font-size: 11px; letter-spacing: 0.08em; color: #4e525a; text-transform: uppercase; } .ds-title { font-family: 'Public Sans', sans-serif; font-size: 15px; font-weight: 500; } .ds-badge { padding: 4px 8px; background: #dcddf3; border: 1px solid #b5b8de; font-family: 'Roboto Mono', monospace; font-size: 11px; font-weight: 600; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Archival Proof Plate",
+    "overview": "FolioScan treats every photographed academic page as a verified print plate resting on uncoated near-white stock. Instead of borrowing corporate-blue scanner templates or glowing AI effects, the interface stays calm, legible, and sharply registered: razor-thin structural rules divide content, tabular monospace tokens expose engine and structural fidelity plainly, and a single periwinkle seal marks human-ready local proof.\n\nThe visual system is engineered for Android phones used across daylight libraries, fluorescent labs, and late-night desks. Both Uncoated Stock (light) and Darkroom Plate (dark) are first-class Material 3 schemes, preserving contrast above 7:1 for body and secondary ink while keeping native navigation, edge-to-edge insets, predictive Back, and 48 dp touch targets intact.",
+    "keyCharacteristics": [
+      "Uncoated near-white ground with subtle warm and cool paper drift, paired with a true Darkroom counterpart.",
+      "Single-pixel structural hairlines replacing drop-shadowed card stacks and nested containers.",
+      "Sharp rectangular plate geometry reserved for actions and scan frames, contrasted by the circular periwinkle proof seal and Material 3 nav pill.",
+      "Crisp 400-weight grotesque headlines paired exclusively with tabular uppercase monospace for telemetry, indices, table metrics, and code."
+    ],
+    "rules": [
+      { "name": "The Uncoated Stock Rule", "body": "Never use pure #000000 ink or flat #FFFFFF full-screen grounds; keep ink at #16181A and allow subtle warm/cool surface drift so scanned paper thumbnails sit naturally inside the app shell.", "section": "colors" },
+      { "name": "The Single Seal Rule", "body": "Reserve periwinkle (#DCDDF3 / #2C2F4A) strictly for proof verification and active Material 3 navigation state — never scatter accent colors onto inactive chrome, decorative icons, or marketing banners.", "section": "colors" },
+      { "name": "The Hairline Hierarchy Rule", "body": "Separate sibling rows, table cells, and sections with 1px horizontal rules before introducing any enclosing box; never nest cards inside cards.", "section": "elevation" },
+      { "name": "The Stroke-Weight Preservation Rule", "body": "Keep Soft Grayscale enabled by default in Camera capture so VLMs retain bold vs. regular weight and italic slant.", "section": "dos" }
+    ],
+    "dos": [
+      "Do keep Soft Grayscale enabled by default in Camera capture (The Stroke-Weight Preservation Rule.) so VLMs retain bold vs. regular weight and italic slant.",
+      "Do use tabular monospace (Roboto Mono, tnum) for plate indices, RAM telemetry, DPI, and table values so columns stay vertically aligned.",
+      "Do verify every screen at font_scale 1.3 and in both Uncoated Stock and Darkroom Plate themes.",
+      "Do honor Android Remove Animations / prefers-reduced-motion by pausing the circular seal ring and sweeping scan indicator."
+    ],
+    "donts": [
+      "Don't place rounded elevated card grids, drop shadows, or nested boxes where a 1px #C9C7C4 hairline cleanly divides content.",
+      "Don't introduce neon glows, gradient text, decorative glass blur, or kicker/eyebrow labels above headings.",
+      "Don't replace readable mono tokens (MINERU-2.5, 4×4 SPAN, OMML) with cryptic color-only dots or emoji icons.",
+      "Don't hide offline model identity, RAM limits on 8 GB devices, or unverified equation flags behind optimistic Done states."
+    ]
+  }
+}
