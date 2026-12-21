@@ -43,8 +43,6 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -58,9 +56,11 @@ import com.folioscan.ui.components.HairlineDivider
 import com.folioscan.ui.components.LocalProofSeal
 import com.folioscan.ui.components.MonoTokenBar
 import com.folioscan.ui.components.ProofCameraIcon
+import com.folioscan.ui.components.ProofCautionBanner
 import com.folioscan.ui.components.ProofHairlineTab
 import com.folioscan.ui.components.ProofPlateCanvas
 import com.folioscan.ui.components.ProofPlateOutlineButton
+import com.folioscan.ui.components.ProofPlatePrimaryButton
 import com.folioscan.ui.components.ProofSealBadge
 import com.folioscan.ui.components.ProofSearchIcon
 import com.folioscan.ui.components.SealBadgeTone
@@ -85,6 +85,8 @@ fun LibraryScreen(
     onSealClick: () -> Unit,
     onScanClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onImportImage: (() -> Unit)? = null,
+    onOpenSetup: (() -> Unit)? = null,
 ) {
     val filteredDocs = remember(docs, searchQuery, selectedFilter) {
         val q = searchQuery.trim().lowercase()
@@ -92,7 +94,8 @@ fun LibraryScreen(
             val matchesFilter = selectedFilter == "All" || doc.categories.contains(selectedFilter)
             val matchesQuery = q.isEmpty() ||
                 doc.title.lowercase().contains(q) ||
-                doc.meta.lowercase().contains(q)
+                doc.meta.lowercase().contains(q) ||
+                doc.plate.lowercase().contains(q)
             matchesFilter && matchesQuery
         }
     }
@@ -103,7 +106,7 @@ fun LibraryScreen(
             .imePadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top bar: Wordmark + circular LOCAL PROOF seal + monospace token bar
+            // Top bar: Wordmark + circular LOCAL PROOF seal + active engine telemetry
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -126,159 +129,227 @@ fun LibraryScreen(
                     LocalProofSeal(onClick = onSealClick)
                 }
                 MonoTokenBar(
-                    tokens = listOf(activeModel.token, "${activeModel.ramLabel} RAM", "300 DPI"),
+                    tokens = listOf(
+                        activeModel.token,
+                        if (activeModel.installed) "READY" else "NOT INSTALLED",
+                        "${docs.size} SCAN${if (docs.size == 1) "" else "S"}",
+                    ),
                     modifier = Modifier.padding(top = 12.dp),
                 )
             }
             HairlineDivider()
 
-            // Underlined search field + hairline category tabs
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 18.dp, end = 18.dp, top = 10.dp),
-            ) {
-                Row(
+            // Search + category filter tabs (shown when library has at least 1 real scan)
+            if (docs.isNotEmpty()) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(start = 18.dp, end = 18.dp, top = 10.dp),
                 ) {
-                    ProofSearchIcon(
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Filter archive by title or token",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ProofSearchIcon(
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Filter scans by title or token",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = onSearchChange,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchChange,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onBackground,
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
                     }
-                }
-                HairlineDivider(color = MaterialTheme.colorScheme.onBackground)
+                    HairlineDivider(color = MaterialTheme.colorScheme.onBackground)
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .selectableGroup()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    FolioScanSampleData.filterTabs.forEach { tab ->
-                        ProofHairlineTab(
-                            label = tab,
-                            selected = selectedFilter == tab,
-                            onClick = { onFilterSelect(tab) },
-                        )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .selectableGroup()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        FolioScanSampleData.filterTabs.forEach { tab ->
+                            ProofHairlineTab(
+                                label = tab,
+                                selected = selectedFilter == tab,
+                                onClick = { onFilterSelect(tab) },
+                            )
+                        }
                     }
                 }
+                HairlineDivider()
             }
-            HairlineDivider()
 
-            // Scrollable plate list + Active Proof preview strip
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 92.dp),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 96.dp),
             ) {
-                if (filteredDocs.isEmpty()) {
-                    item(key = "empty_state") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = "No plates match \"$searchQuery\"",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                textAlign = TextAlign.Center,
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Check title spelling or clear the active filter.",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            ProofPlateOutlineButton(
-                                text = "Reset Filters",
-                                onClick = onResetFilters,
-                            )
-                        }
-                        HairlineDivider()
-                    }
-                } else {
-                    items(items = filteredDocs, key = { it.id }) { doc ->
-                        val effectivePass = doc.isPass || (doc.id == "chem" && eqVerified)
-                        PlateListRow(
-                            doc = doc,
-                            isPass = effectivePass,
-                            onClick = { onDocClick(doc.id) },
+                if (!activeModel.installed) {
+                    item(key = "engine_missing_banner") {
+                        ProofCautionBanner(
+                            message = "${activeModel.name} weights are not downloaded yet.",
+                            actionLabel = "Setup",
+                            onAction = onOpenSetup ?: onSealClick,
+                            modifier = Modifier.padding(top = 14.dp),
                         )
-                        HairlineDivider()
                     }
                 }
 
-                item(key = "active_proof") {
-                    ActiveProofStrip(
-                        onClick = onActiveProofClick,
-                        modifier = Modifier.padding(top = 16.dp),
-                    )
+                when {
+                    docs.isEmpty() -> {
+                        item(key = "true_empty_state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 28.dp),
+                            ) {
+                                CrosshairPlateFrame(
+                                    backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentPadding = 18.dp,
+                                    showAllCorners = true,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            text = "No scans yet",
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                        )
+                                        Text(
+                                            text = "Photograph a printed page or import an image to extract editable text, tables, and Markdown locally on this device.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        ProofPlatePrimaryButton(
+                                            text = "Scan Paper",
+                                            onClick = onScanClick,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        if (onImportImage != null) {
+                                            ProofPlateOutlineButton(
+                                                text = "Import Image",
+                                                onClick = onImportImage,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        if (onOpenSetup != null) {
+                                            ProofPlateOutlineButton(
+                                                text = "Open Setup Guide",
+                                                onClick = onOpenSetup,
+                                                borderColor = FolioScanTokens.colors.hairline,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    filteredDocs.isEmpty() -> {
+                        item(key = "filtered_empty_state") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = "No scans match \"$searchQuery\"",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Check title spelling or clear the active filter.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                ProofPlateOutlineButton(
+                                    text = "Reset Filters",
+                                    onClick = onResetFilters,
+                                )
+                            }
+                            HairlineDivider()
+                        }
+                    }
+
+                    else -> {
+                        items(items = filteredDocs, key = { it.id }) { doc ->
+                            val effectivePass = doc.isPass || (doc.regions.isNotEmpty() && doc.regions.all { it.verified })
+                            PlateListRow(
+                                doc = doc,
+                                isPass = effectivePass,
+                                onClick = { onDocClick(doc.id) },
+                            )
+                            HairlineDivider()
+                        }
+                    }
                 }
             }
         }
 
         // Sharp rectangular Scan Paper FAB (single primary action)
-        FloatingActionButton(
-            onClick = onScanClick,
-            shape = MaterialTheme.shapes.small,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            elevation = FloatingActionButtonDefaults.elevation(
-                defaultElevation = 6.dp,
-                pressedElevation = 2.dp,
-            ),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .heightIn(min = 52.dp),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+        if (docs.isNotEmpty()) {
+            FloatingActionButton(
+                onClick = onScanClick,
+                shape = MaterialTheme.shapes.small,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 6.dp,
+                    pressedElevation = 2.dp,
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .heightIn(min = 52.dp),
             ) {
-                ProofCameraIcon(
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = "SCAN PAPER",
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    ProofCameraIcon(
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "SCAN PAPER",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }
@@ -341,7 +412,7 @@ private fun PlateListRow(
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "${doc.plate} · ${doc.pages} PAGES",
+                text = "${doc.plate} · ${doc.pages} PAGE${if (doc.pages == 1) "" else "S"}",
                 style = FolioScanTokens.mono.tokenBar,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -412,173 +483,20 @@ private fun PlateThumbnailSkeleton(kind: ThumbKind) {
     }
 }
 
-@Composable
-private fun ActiveProofStrip(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    CrosshairPlateFrame(
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .semantics { role = Role.Button },
-        backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
-        contentPadding = 12.dp,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "ACTIVE PROOF · PLATE 01",
-                    style = FolioScanTokens.mono.tokenBar,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "1:1 SCALE",
-                    style = FolioScanTokens.mono.tokenBar,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Mini merged table snapshot
-                CompactProofTable(modifier = Modifier.weight(1f))
-
-                // Hairline-divided equation preview
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(54.dp)
-                            .background(FolioScanTokens.colors.hairline),
-                    )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = "∫ e⁻ˣ² dx = √π",
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontFamily = FontFamily.Serif,
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "NATIVE OMML",
-                            style = FolioScanTokens.mono.sealStamp,
-                            color = FolioScanTokens.colors.verifiedInk,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactProofTable(modifier: Modifier = Modifier) {
-    val hairline = FolioScanTokens.colors.hairline
-    val headerBg = MaterialTheme.colorScheme.surfaceContainerLow
-
-    Column(
-        modifier = modifier.border(1.dp, hairline),
-    ) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            TableCell(
-                text = "Id",
-                isHeader = true,
-                modifier = Modifier.weight(0.9f).background(headerBg),
-            )
-            Column(modifier = Modifier.weight(2f)) {
-                TableCell(
-                    text = "W/mK",
-                    isHeader = true,
-                    modifier = Modifier.fillMaxWidth().background(headerBg),
-                )
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    TableCell(
-                        text = "A",
-                        isHeader = true,
-                        modifier = Modifier.weight(1f).background(headerBg),
-                    )
-                    TableCell(
-                        text = "B",
-                        isHeader = true,
-                        modifier = Modifier.weight(1f).background(headerBg),
-                    )
-                }
-            }
-        }
-        Row(modifier = Modifier.fillMaxWidth()) {
-            TableCell("Cu", modifier = Modifier.weight(0.9f))
-            TableCell("398", modifier = Modifier.weight(1f))
-            TableCell("401", modifier = Modifier.weight(1f))
-        }
-        Row(modifier = Modifier.fillMaxWidth()) {
-            TableCell("Al", modifier = Modifier.weight(0.9f))
-            TableCell("167", modifier = Modifier.weight(1f))
-            TableCell("166", modifier = Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun TableCell(
-    text: String,
-    modifier: Modifier = Modifier,
-    isHeader: Boolean = false,
-) {
-    Box(
-        modifier = modifier
-            .border(0.5.dp, FolioScanTokens.colors.hairline)
-            .padding(horizontal = 4.dp, vertical = 3.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            style = FolioScanTokens.mono.tokenBar.copy(
-                fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
-            ),
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-        )
-    }
-}
-
-@Preview(name = "Library — Light", showBackground = true, widthDp = 390, heightDp = 768)
+@Preview(name = "Library Empty — Light", showBackground = true, widthDp = 390, heightDp = 768)
 @Preview(
-    name = "Library — Dark",
+    name = "Library Empty — Dark",
     showBackground = true,
     widthDp = 390,
     heightDp = 768,
     uiMode = Configuration.UI_MODE_NIGHT_YES,
 )
 @Composable
-private fun LibraryScreenPreview() {
+private fun LibraryScreenEmptyPreview() {
     FolioScanTheme {
         ProofPlateCanvas(modifier = Modifier.fillMaxSize()) {
             LibraryScreen(
-                docs = FolioScanSampleData.docs,
+                docs = emptyList(),
                 activeModel = FolioScanSampleData.models.first(),
                 searchQuery = "",
                 selectedFilter = "All",
@@ -590,20 +508,22 @@ private fun LibraryScreenPreview() {
                 onActiveProofClick = {},
                 onSealClick = {},
                 onScanClick = {},
+                onImportImage = {},
+                onOpenSetup = {},
             )
         }
     }
 }
 
-@Preview(name = "Library Empty — Light", showBackground = true, widthDp = 390, heightDp = 768)
+@Preview(name = "Library Populated — Light", showBackground = true, widthDp = 390, heightDp = 768)
 @Composable
-private fun LibraryScreenEmptyPreview() {
+private fun LibraryScreenPopulatedPreview() {
     FolioScanTheme {
         ProofPlateCanvas(modifier = Modifier.fillMaxSize()) {
             LibraryScreen(
                 docs = FolioScanSampleData.docs,
                 activeModel = FolioScanSampleData.models.first(),
-                searchQuery = "xyz",
+                searchQuery = "",
                 selectedFilter = "All",
                 eqVerified = false,
                 onSearchChange = {},

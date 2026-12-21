@@ -70,7 +70,7 @@ data class ExtractedRegion(
 
 data class OcrRunOptions(
     val documentId: String,
-    val modelId: String = "paddle_ocr_vl",
+    val modelId: String = "pp_ocr_v5",
     val useVulkan: Boolean = true,
     val maxCropResolutionPx: Int = 1600,
     val softGrayscale: Boolean = true,
@@ -102,6 +102,7 @@ data class OcrResult(
     val usedNativeInference: Boolean,
     val statusMessage: String,
     val processedImagePath: String? = null,
+    val suggestedTitle: String? = null,
 )
 
 /**

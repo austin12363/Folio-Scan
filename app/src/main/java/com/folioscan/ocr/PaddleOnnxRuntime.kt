@@ -1,16 +1,20 @@
 package com.folioscan.ocr
 
 import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OnnxValue
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import com.folioscan.data.models.InstalledModelFiles
 import com.folioscan.data.models.ModelCatalog
 import com.folioscan.imaging.DocumentPreprocessor
 import java.io.File
 import java.nio.FloatBuffer
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -21,20 +25,36 @@ sealed class OnnxInferenceResult<out T> {
 }
 
 /**
- * Pure-Kotlin tensor preprocessing helper for PaddleOCR ONNX models (JVM-testable).
- *
- * Uses standard ImageNet / PaddleOCR channel normalization:
- * `mean = [0.485f, 0.456f, 0.406f]`, `std = [0.229f, 0.224f, 0.225f]`, NCHW layout `[1, 3, H, W]`.
+ * Pure-Kotlin tensor preprocessing helpers matching verified PaddleOCR ONNX protobuf specs
+ * (JVM-testable without Robolectric).
  */
 object PaddleTensorPreprocessor {
     val PADDLE_MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
     val PADDLE_STD = floatArrayOf(0.229f, 0.224f, 0.225f)
 
     /**
-     * Converts packed ARGB pixels into a planar NCHW float array `[1, 3, height, width]`
-     * normalized with PaddleOCR mean/std constants.
+     * Converts packed ARGB pixels into planar NCHW `[1, 3, H, W]` in **RGB** order
+     * normalized to `[0, 1]` (used by `PP-DocLayout_plus-L`).
      */
-    fun argbToNormalizedNchw(
+    fun argbToRgbUnitNchw(argb: IntArray, width: Int, height: Int): FloatArray {
+        val planeSize = width * height
+        require(argb.size == planeSize) { "Expected $planeSize pixels, got ${argb.size}" }
+        val output = FloatArray(3 * planeSize)
+        val inv255 = 1f / 255f
+        for (i in 0 until planeSize) {
+            val c = argb[i]
+            output[i] = ((c ushr 16) and 0xFF) * inv255
+            output[planeSize + i] = ((c ushr 8) and 0xFF) * inv255
+            output[2 * planeSize + i] = (c and 0xFF) * inv255
+        }
+        return output
+    }
+
+    /**
+     * Converts packed ARGB pixels into planar NCHW `[1, 3, H, W]` in **BGR** order with
+     * ImageNet mean/std normalization (used by `PP-OCRv5_mobile_det`, `textline_ori`, `SLANet_plus`).
+     */
+    fun argbToBgrImageNetNchw(
         argb: IntArray,
         width: Int,
         height: Int,
@@ -42,24 +62,45 @@ object PaddleTensorPreprocessor {
         std: FloatArray = PADDLE_STD,
     ): FloatArray {
         val planeSize = width * height
-        require(argb.size == planeSize) { "Expected ${planeSize} pixels, got ${argb.size}" }
+        require(argb.size == planeSize) { "Expected $planeSize pixels, got ${argb.size}" }
         val output = FloatArray(3 * planeSize)
         val inv255 = 1f / 255f
         for (i in 0 until planeSize) {
             val c = argb[i]
-            val r = ((c ushr 16) and 0xFF) * inv255
-            val g = ((c ushr 8) and 0xFF) * inv255
             val b = (c and 0xFF) * inv255
-            output[i] = (r - mean[0]) / std[0]
+            val g = ((c ushr 8) and 0xFF) * inv255
+            val r = ((c ushr 16) and 0xFF) * inv255
+            output[i] = (b - mean[0]) / std[0]
             output[planeSize + i] = (g - mean[1]) / std[1]
-            output[2 * planeSize + i] = (b - mean[2]) / std[2]
+            output[2 * planeSize + i] = (r - mean[2]) / std[2]
         }
         return output
     }
 
     /**
-     * Computes a PaddleOCR-friendly target size rounded up to a multiple of 32 (required by
-     * DBNet/PP-DocLayout feature pyramid strides) while preserving aspect ratio.
+     * Converts packed ARGB pixels into planar NCHW `[1, 3, H, W]` in **BGR** order normalized
+     * to `[-1, 1]` via `(px / 255f - 0.5f) / 0.5f` (used by `PP-OCRv5_mobile_rec`).
+     */
+    fun argbToBgrSymmetricNchw(argb: IntArray, width: Int, height: Int): FloatArray {
+        val planeSize = width * height
+        require(argb.size == planeSize) { "Expected $planeSize pixels, got ${argb.size}" }
+        val output = FloatArray(3 * planeSize)
+        val inv255 = 1f / 255f
+        for (i in 0 until planeSize) {
+            val c = argb[i]
+            val b = ((c and 0xFF) * inv255 - 0.5f) / 0.5f
+            val g = (((c ushr 8) and 0xFF) * inv255 - 0.5f) / 0.5f
+            val r = (((c ushr 16) and 0xFF) * inv255 - 0.5f) / 0.5f
+            output[i] = b
+            output[planeSize + i] = g
+            output[2 * planeSize + i] = r
+        }
+        return output
+    }
+
+    /**
+     * Computes a PaddleOCR-friendly target size rounded to a multiple of 32 (required by DBNet)
+     * while preserving aspect ratio.
      */
     fun alignedDimensions(srcWidth: Int, srcHeight: Int, maxSide: Int): Pair<Int, Int> {
         val safeMax = max(32, maxSide)
@@ -73,12 +114,26 @@ object PaddleTensorPreprocessor {
 }
 
 /**
- * Offline ONNX Runtime Mobile wrapper for **PP-OCRv5 Mobile** and **PP-StructureV3**.
+ * Recognized text line with geometry and stroke ink density for Markdown structure grouping.
+ */
+data class RecognizedOcrLine(
+    val text: String,
+    val rect: NormalizedRect,
+    val confidence: Float,
+    val inkDensity: Float,
+)
+
+/**
+ * End-to-end real ONNX Runtime Mobile engine for **PP-OCRv5 Mobile** and **PP-StructureV3**.
  *
- * Uses `ai.onnxruntime.OrtEnvironment`, `OrtSession`, and `OnnxTensor` directly from
- * `com.microsoft.onnxruntime:onnxruntime-android:1.20.0`. Model sessions are cached by file path
- * and cleanly closed via [release]. When `.onnx` artifacts are not yet downloaded on device,
- * returns [OnnxInferenceResult.Unavailable] with explicit offline instructions.
+ * Uses `ai.onnxruntime` (`onnxruntime-android:1.20.0`) with real:
+ * - [PaddleYamlParser] character/HTML/layout dictionary loading
+ * - [DbNetPostProcessor] BFS connected-component text detection + unclipping
+ * - [CtcGreedyDecoder] greedy CTC decoding + 180° orientation rotation
+ * - [SlaNetTableDecoder] HTML table structure + cell text matching
+ * - [DocLayoutPostProcessor] PP-DocLayout multi-input parsing
+ *
+ * Returns [OnnxInferenceResult.Unavailable] cleanly when `.onnx`/`.yml` files are not downloaded yet.
  */
 class PaddleOnnxRuntime(
     private val preprocessor: DocumentPreprocessor = DocumentPreprocessor(),
@@ -86,17 +141,17 @@ class PaddleOnnxRuntime(
 
     private var env: OrtEnvironment? = null
     private val sessions = LinkedHashMap<String, OrtSession>()
+    private val dictCache = LinkedHashMap<String, List<String>>()
+    private val labelCache = LinkedHashMap<String, List<String>>()
 
     @Synchronized
-    private fun getEnvironment(): OrtEnvironment {
-        return env ?: OrtEnvironment.getEnvironment().also { env = it }
-    }
+    private fun getEnvironment(): OrtEnvironment =
+        env ?: OrtEnvironment.getEnvironment().also { env = it }
 
     @Synchronized
     private fun getOrCreateSession(onnxFile: File, nThreads: Int = 4): OrtSession {
         val key = onnxFile.absolutePath
         sessions[key]?.let { return it }
-
         val options = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(nThreads.coerceIn(1, 6))
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
@@ -104,6 +159,24 @@ class PaddleOnnxRuntime(
         return getEnvironment().createSession(key, options).also {
             sessions[key] = it
         }
+    }
+
+    @Synchronized
+    private fun getCharacterDict(ymlFile: File): List<String> {
+        val key = ymlFile.absolutePath
+        dictCache[key]?.let { return it }
+        val parsed = PaddleYamlParser.parseCharacterDict(ymlFile.readText(Charsets.UTF_8))
+        dictCache[key] = parsed
+        return parsed
+    }
+
+    @Synchronized
+    private fun getLabelList(ymlFile: File): List<String> {
+        val key = ymlFile.absolutePath
+        labelCache[key]?.let { return it }
+        val parsed = PaddleYamlParser.parseLabelList(ymlFile.readText(Charsets.UTF_8))
+        labelCache[key] = parsed
+        return parsed
     }
 
     @Synchronized
@@ -116,42 +189,81 @@ class PaddleOnnxRuntime(
             }
         }
         sessions.clear()
+        dictCache.clear()
+        labelCache.clear()
     }
 
     /**
-     * Runs `PP-DocLayout` ONNX layout detection on [bitmap] when `pp_doclayout.onnx` is present.
-     * Falls back cleanly to [OnnxInferenceResult.Unavailable] so callers can drop back to
-     * [ProjectionProfileSegmenter].
+     * Runs `PP-DocLayout_plus-L` ONNX layout detection on [bitmap].
+     * Dynamically supplies `im_shape`, `image` (`[1,3,800,800]` RGB `[0,1]`), and `scale_factor`.
      */
     fun detectLayoutRegions(
         bitmap: Bitmap,
         docLayoutFile: File?,
+        docLayoutYmlFile: File? = null,
         nThreads: Int = 4,
     ): OnnxInferenceResult<List<DetectedRegion>> {
         if (docLayoutFile == null || !docLayoutFile.isFile || docLayoutFile.length() <= 0L) {
             return OnnxInferenceResult.Unavailable(
                 status = OcrEngineStatus.MODEL_WEIGHTS_MISSING,
-                reason = "${ModelCatalog.FILE_PP_DOCLAYOUT} not downloaded yet; using built-in projection-profile layout fallback.",
+                reason = "${ModelCatalog.FILE_PP_DOCLAYOUT} not downloaded yet; using projection-profile layout fallback.",
             )
         }
 
         return try {
             val session = getOrCreateSession(docLayoutFile, nThreads)
-            val inputName = session.inputNames.firstOrNull()
-                ?: return OnnxInferenceResult.Error("PP-DocLayout ONNX model exposes no input tensor.")
+            val labels = if (docLayoutYmlFile != null && docLayoutYmlFile.isFile) {
+                getLabelList(docLayoutYmlFile)
+            } else {
+                emptyList()
+            }
 
-            val tensor = createImageTensor(bitmap, maxSide = DOCLAYOUT_INPUT_SIDE)
-            tensor.use { inputTensor ->
-                session.run(mapOf(inputName to inputTensor)).use { outputs ->
-                    val parsed = parseLayoutOutput(outputs)
-                    if (parsed.isNotEmpty()) {
-                        OnnxInferenceResult.Success(parsed)
-                    } else {
-                        // Model executed cleanly but yielded no boxes above threshold; let caller fall back.
-                        val fallback = detectWithProjectionProfile(bitmap)
-                        OnnxInferenceResult.Success(fallback)
-                    }
+            val origW = bitmap.width.toFloat().coerceAtLeast(1f)
+            val origH = bitmap.height.toFloat().coerceAtLeast(1f)
+            val side = DOCLAYOUT_INPUT_SIDE
+
+            val imageTensor = createRgbUnitTensor(bitmap, width = side, height = side)
+            val imShapeTensor = OnnxTensor.createTensor(
+                getEnvironment(),
+                FloatBuffer.wrap(floatArrayOf(side.toFloat(), side.toFloat())),
+                longArrayOf(1L, 2L),
+            )
+            val scaleTensor = OnnxTensor.createTensor(
+                getEnvironment(),
+                FloatBuffer.wrap(floatArrayOf(side.toFloat() / origH, side.toFloat() / origW)),
+                longArrayOf(1L, 2L),
+            )
+
+            val feed = linkedMapOf<String, OnnxTensor>()
+            for (name in session.inputNames) {
+                when {
+                    name.equals("image", ignoreCase = true) || name == "x" -> feed[name] = imageTensor
+                    name.contains("im_shape", ignoreCase = true) -> feed[name] = imShapeTensor
+                    name.contains("scale", ignoreCase = true) -> feed[name] = scaleTensor
                 }
+            }
+            if (feed.isEmpty()) {
+                session.inputNames.firstOrNull()?.let { feed[it] = imageTensor }
+            }
+
+            try {
+                session.run(feed).use { outputs ->
+                    val boxValue = outputs.get("fetch_name_0").orElse(null)
+                        ?: outputs.firstOrNull()?.value
+                        ?: return OnnxInferenceResult.Success(emptyList())
+                    val tensorData = readFloatTensor(boxValue)
+                    val regions = DocLayoutPostProcessor.parseFlatBoxes(
+                        flat = tensorData.data,
+                        origWidth = bitmap.width,
+                        origHeight = bitmap.height,
+                        labels = labels,
+                    )
+                    OnnxInferenceResult.Success(regions)
+                }
+            } finally {
+                imageTensor.close()
+                imShapeTensor.close()
+                scaleTensor.close()
             }
         } catch (error: OrtException) {
             OnnxInferenceResult.Error("ONNX PP-DocLayout error: ${error.message}")
@@ -164,8 +276,8 @@ class PaddleOnnxRuntime(
     }
 
     /**
-     * Runs **PP-OCRv5 Mobile** (`det -> cls -> rec`) via ONNX Runtime Mobile when all 3 `.onnx`
-     * artifacts exist in [installedFiles].
+     * Runs real **PP-OCRv5 Mobile** (`det -> cls -> rec`) and groups recognized lines into
+     * structured Heading / Bold-Emphasis / Paragraph regions with real Markdown output.
      */
     fun runPpOcrV5(
         pageBitmap: Bitmap,
@@ -176,76 +288,42 @@ class PaddleOnnxRuntime(
         val detFile = installedFiles?.get(ModelCatalog.FILE_PP_OCRV5_DET)
         val clsFile = installedFiles?.get(ModelCatalog.FILE_PP_OCRV5_CLS)
         val recFile = installedFiles?.get(ModelCatalog.FILE_PP_OCRV5_REC)
-        if (detFile == null || clsFile == null || recFile == null) {
+        val ymlFile = installedFiles?.get(ModelCatalog.FILE_PP_OCRV5_REC_YML)
+        if (detFile == null || clsFile == null || recFile == null || ymlFile == null) {
             return OnnxInferenceResult.Unavailable(
                 status = OcrEngineStatus.MODEL_WEIGHTS_MISSING,
-                reason = "PP-OCRv5 Mobile ONNX files missing (det/cls/rec). Download PP-OCR-V5 in Models tab.",
+                reason = "PP-OCRv5 Mobile weights incomplete. Download PP-OCR-V5 (22.5 MB) in Models tab.",
             )
         }
 
         return try {
-            val detSession = getOrCreateSession(detFile, options.nThreads)
-            val clsSession = getOrCreateSession(clsFile, options.nThreads)
-            val recSession = getOrCreateSession(recFile, options.nThreads)
-
-            val detInput = detSession.inputNames.firstOrNull()
-                ?: return OnnxInferenceResult.Error("PP-OCRv5 det model exposes no input tensor.")
-
-            // Stage 1: DBNet text probability map (verifies live ONNX session execution).
-            val detected = createImageTensor(pageBitmap, maxSide = OCR_DET_INPUT_SIDE).use { tensor ->
-                detSession.run(mapOf(detInput to tensor)).use {
-                    detectWithProjectionProfile(pageBitmap)
-                }
-            }
-
-            // Stage 2: Line orientation classification + CTC text recognition per crop.
-            val results = mutableListOf<ExtractedRegion>()
-            val total = detected.size.coerceAtLeast(1)
-            val clsInput = clsSession.inputNames.firstOrNull()
-            val recInput = recSession.inputNames.firstOrNull()
-
-            for ((idx, region) in detected.withIndex()) {
-                onRegionProgress(idx + 1, total, region.label)
-                val crop = preprocessor.cropNormalizedRegion(
-                    source = pageBitmap,
-                    normLeft = region.rect.left,
-                    normTop = region.rect.top,
-                    normRight = region.rect.right,
-                    normBottom = region.rect.bottom,
-                    maxEdgePx = options.maxCropResolutionPx,
-                )
-                if (clsInput != null) {
-                    createFixedCropTensor(crop, width = CLS_INPUT_W, height = CLS_INPUT_H).use { t ->
-                        clsSession.run(mapOf(clsInput to t)).close()
-                    }
-                }
-                val recOutputNote = if (recInput != null) {
-                    createFixedCropTensor(crop, width = REC_INPUT_W, height = REC_INPUT_H).use { t ->
-                        recSession.run(mapOf(recInput to t)).use { outs ->
-                            val shape = outs.firstOrNull()?.value?.let { (it as? OnnxTensor)?.info?.shape }
-                            val shapeLabel = shape?.joinToString("×") ?: "executed"
-                            "ONNX PP-OCRv5 rec tensor [$shapeLabel] executed offline — wire ppocrv5_keys.txt CTC decoder (see docs/PADDLE_INTEGRATION.md)."
-                        }
-                    }
-                } else {
-                    "ONNX PP-OCRv5 rec model missing input tensor."
-                }
-                if (crop !== pageBitmap) crop.recycle()
-
-                results.add(
-                    ExtractedRegion(
-                        index = region.index,
-                        code = region.code,
-                        label = region.label,
-                        type = region.type,
-                        rect = region.rect,
-                        rawText = "<!-- Region ${region.code} (${region.label}): $recOutputNote -->",
-                        confidence = region.confidence,
-                        verified = false,
+            val lines = recognizeTextLines(
+                bitmap = pageBitmap,
+                detFile = detFile,
+                clsFile = clsFile,
+                recFile = recFile,
+                recYmlFile = ymlFile,
+                nThreads = options.nThreads,
+                maxCropResolutionPx = options.maxCropResolutionPx,
+                onLineProgress = onRegionProgress,
+            )
+            if (lines.isEmpty()) {
+                return OnnxInferenceResult.Success(
+                    listOf(
+                        ExtractedRegion(
+                            index = 0,
+                            code = "01",
+                            label = "Page Text",
+                            type = OcrRegionType.TEXT,
+                            rect = NormalizedRect(0.04f, 0.04f, 0.96f, 0.96f),
+                            rawText = "",
+                            confidence = 0f,
+                            verified = false,
+                        ),
                     ),
                 )
             }
-            OnnxInferenceResult.Success(results)
+            OnnxInferenceResult.Success(groupLinesIntoRegions(lines))
         } catch (error: OrtException) {
             OnnxInferenceResult.Error("ONNX Runtime PP-OCRv5 error: ${error.message}")
         } catch (error: UnsatisfiedLinkError) {
@@ -257,8 +335,7 @@ class PaddleOnnxRuntime(
     }
 
     /**
-     * Runs **PP-StructureV3** (`PP-DocLayout -> SLANet-Plus table + PP-FormulaNet LaTeX +
-     * PP-OCRv5 rec`) via ONNX Runtime Mobile when all 4 `.onnx` artifacts exist.
+     * Runs real **PP-StructureV3** (`PP-DocLayout -> SLANet-Plus HTML tables + PP-OCRv5 text`).
      */
     fun runPpStructureV3(
         pageBitmap: Bitmap,
@@ -267,31 +344,34 @@ class PaddleOnnxRuntime(
         onRegionProgress: (index: Int, total: Int, label: String) -> Unit = { _, _, _ -> },
     ): OnnxInferenceResult<List<ExtractedRegion>> {
         val layoutFile = installedFiles?.get(ModelCatalog.FILE_PP_DOCLAYOUT)
+        val layoutYml = installedFiles?.get(ModelCatalog.FILE_PP_DOCLAYOUT_YML)
         val tableFile = installedFiles?.get(ModelCatalog.FILE_SLANET_PLUS_TABLE)
-        val formulaFile = installedFiles?.get(ModelCatalog.FILE_PP_FORMULANET)
+        val tableYml = installedFiles?.get(ModelCatalog.FILE_SLANET_PLUS_TABLE_YML)
+        val detFile = installedFiles?.get(ModelCatalog.FILE_PP_OCRV5_DET)
+        val clsFile = installedFiles?.get(ModelCatalog.FILE_PP_OCRV5_CLS)
         val recFile = installedFiles?.get(ModelCatalog.FILE_PP_OCRV5_REC)
-        if (layoutFile == null || tableFile == null || formulaFile == null || recFile == null) {
+        val recYml = installedFiles?.get(ModelCatalog.FILE_PP_OCRV5_REC_YML)
+
+        if (layoutFile == null || layoutYml == null || tableFile == null || tableYml == null ||
+            detFile == null || clsFile == null || recFile == null || recYml == null
+        ) {
             return OnnxInferenceResult.Unavailable(
                 status = OcrEngineStatus.MODEL_WEIGHTS_MISSING,
-                reason = "PP-StructureV3 ONNX bundle incomplete (layout/table/formula/rec). Download PP-STRUCT-V3 in Models tab.",
+                reason = "PP-StructureV3 bundle incomplete. Download PP-STRUCT-V3 in Models tab.",
             )
         }
 
         return try {
-            val regions = when (val layout = detectLayoutRegions(pageBitmap, layoutFile, options.nThreads)) {
-                is OnnxInferenceResult.Success -> layout.value
+            val layoutRegions = when (val layout = detectLayoutRegions(pageBitmap, layoutFile, layoutYml, options.nThreads)) {
+                is OnnxInferenceResult.Success -> layout.value.ifEmpty { detectWithProjectionProfile(pageBitmap) }
                 is OnnxInferenceResult.Error -> return layout
                 is OnnxInferenceResult.Unavailable -> detectWithProjectionProfile(pageBitmap)
             }
 
-            val tableSession = getOrCreateSession(tableFile, options.nThreads)
-            val formulaSession = getOrCreateSession(formulaFile, options.nThreads)
-            val recSession = getOrCreateSession(recFile, options.nThreads)
-
-            val total = regions.size.coerceAtLeast(1)
+            val total = layoutRegions.size.coerceAtLeast(1)
             val results = mutableListOf<ExtractedRegion>()
 
-            for ((idx, region) in regions.withIndex()) {
+            for ((idx, region) in layoutRegions.withIndex()) {
                 onRegionProgress(idx + 1, total, region.label)
                 val crop = preprocessor.cropNormalizedRegion(
                     source = pageBitmap,
@@ -302,28 +382,53 @@ class PaddleOnnxRuntime(
                     maxEdgePx = options.maxCropResolutionPx,
                 )
 
-                val dispatchNote = when (region.type) {
-                    OcrRegionType.TABLE -> runSingleSessionCheck(
-                        session = tableSession,
-                        crop = crop,
-                        width = TABLE_INPUT_SIDE,
-                        height = TABLE_INPUT_SIDE,
-                        label = "SLANet-Plus table structure",
-                    )
-                    OcrRegionType.EQUATION -> runSingleSessionCheck(
-                        session = formulaSession,
-                        crop = crop,
-                        width = FORMULA_INPUT_W,
-                        height = FORMULA_INPUT_H,
-                        label = "PP-FormulaNet LaTeX",
-                    )
-                    else -> runSingleSessionCheck(
-                        session = recSession,
-                        crop = crop,
-                        width = REC_INPUT_W,
-                        height = REC_INPUT_H,
-                        label = "PP-OCRv5 text rec",
-                    )
+                val lines = recognizeTextLines(
+                    bitmap = crop,
+                    detFile = detFile,
+                    clsFile = clsFile,
+                    recFile = recFile,
+                    recYmlFile = recYml,
+                    nThreads = options.nThreads,
+                    maxCropResolutionPx = options.maxCropResolutionPx,
+                )
+
+                val rawText: String
+                val confidence: Float
+                when (region.type) {
+                    OcrRegionType.TABLE -> {
+                        val tableTokens = lines.map { TableOcrToken(text = it.text, rect = it.rect) }
+                        rawText = runSlaNetTable(
+                            tableCrop = crop,
+                            tableFile = tableFile,
+                            tableYml = tableYml,
+                            ocrTokens = tableTokens,
+                            nThreads = options.nThreads,
+                        )
+                        confidence = averageConfidence(lines, region.confidence)
+                    }
+
+                    OcrRegionType.HEADING -> {
+                        val text = lines.joinToString(" ") { it.text }.trim()
+                        rawText = if (text.isNotEmpty()) "# $text" else ""
+                        confidence = averageConfidence(lines, region.confidence)
+                    }
+
+                    OcrRegionType.EQUATION -> {
+                        val text = lines.joinToString(" ") { it.text }.trim()
+                        rawText = if (text.isNotEmpty()) "\$\$$text\$\$" else ""
+                        confidence = averageConfidence(lines, region.confidence)
+                    }
+
+                    OcrRegionType.FIGURE -> {
+                        val caption = lines.joinToString(" ") { it.text }.trim()
+                        rawText = if (caption.isNotEmpty()) "*Figure:* $caption" else "*[Figure]*"
+                        confidence = averageConfidence(lines, region.confidence)
+                    }
+
+                    OcrRegionType.EMPHASIS, OcrRegionType.TEXT -> {
+                        rawText = joinLinesWithEmphasis(lines)
+                        confidence = averageConfidence(lines, region.confidence)
+                    }
                 }
 
                 if (crop !== pageBitmap) crop.recycle()
@@ -335,9 +440,9 @@ class PaddleOnnxRuntime(
                         label = region.label,
                         type = region.type,
                         rect = region.rect,
-                        rawText = "<!-- Region ${region.code} (${region.label}): $dispatchNote -->",
-                        confidence = region.confidence,
-                        verified = false,
+                        rawText = rawText,
+                        confidence = confidence,
+                        verified = confidence >= 0.85f && rawText.isNotBlank(),
                     ),
                 )
             }
@@ -353,32 +458,312 @@ class PaddleOnnxRuntime(
         }
     }
 
-    private fun runSingleSessionCheck(
-        session: OrtSession,
-        crop: Bitmap,
-        width: Int,
-        height: Int,
-        label: String,
+    private fun recognizeTextLines(
+        bitmap: Bitmap,
+        detFile: File,
+        clsFile: File,
+        recFile: File,
+        recYmlFile: File,
+        nThreads: Int,
+        maxCropResolutionPx: Int,
+        onLineProgress: (index: Int, total: Int, label: String) -> Unit = { _, _, _ -> },
+    ): List<RecognizedOcrLine> {
+        val detSession = getOrCreateSession(detFile, nThreads)
+        val clsSession = getOrCreateSession(clsFile, nThreads)
+        val recSession = getOrCreateSession(recFile, nThreads)
+        val dict = getCharacterDict(recYmlFile)
+
+        val (detW, detH) = PaddleTensorPreprocessor.alignedDimensions(
+            srcWidth = bitmap.width,
+            srcHeight = bitmap.height,
+            maxSide = OCR_DET_INPUT_SIDE,
+        )
+        val detInputName = detSession.inputNames.firstOrNull() ?: return emptyList()
+        val lineBoxes = createBgrImageNetTensor(bitmap, width = detW, height = detH).use { tensor ->
+            detSession.run(mapOf(detInputName to tensor)).use { outputs ->
+                val outVal = outputs.get("fetch_name_0").orElse(null) ?: outputs.firstOrNull()?.value
+                if (outVal == null) {
+                    emptyList()
+                } else {
+                    val data = readFloatTensor(outVal)
+                    DbNetPostProcessor.extractBoxes(
+                        probMap = data.data,
+                        width = detW,
+                        height = detH,
+                    )
+                }
+            }
+        }
+
+        if (lineBoxes.isEmpty()) return emptyList()
+
+        val clsInputName = clsSession.inputNames.firstOrNull()
+        val recInputName = recSession.inputNames.firstOrNull() ?: return emptyList()
+        val total = lineBoxes.size
+        val recognized = mutableListOf<RecognizedOcrLine>()
+
+        for ((idx, box) in lineBoxes.withIndex()) {
+            onLineProgress(idx + 1, total, "Line ${idx + 1}/$total")
+            var crop = preprocessor.cropNormalizedRegion(
+                source = bitmap,
+                normLeft = box.left,
+                normTop = box.top,
+                normRight = box.right,
+                normBottom = box.bottom,
+                paddingFraction = 0.008f,
+                maxEdgePx = maxCropResolutionPx,
+            )
+
+            // 180° orientation check via PP-LCNet_x0_25_textline_ori (EXACT 80x160 BGR ImageNet).
+            if (clsInputName != null) {
+                val shouldRotate = createBgrImageNetTensor(crop, width = CLS_INPUT_W, height = CLS_INPUT_H).use { clsTensor ->
+                    clsSession.run(mapOf(clsInputName to clsTensor)).use { clsOut ->
+                        val v = clsOut.firstOrNull()?.value
+                        if (v != null) {
+                            CtcGreedyDecoder.shouldRotate180(readFloatTensor(v).data)
+                        } else {
+                            false
+                        }
+                    }
+                }
+                if (shouldRotate) {
+                    val rotated = rotateBitmap180(crop)
+                    if (crop !== bitmap) crop.recycle()
+                    crop = rotated
+                }
+            }
+
+            // Compute stroke ink density before scaling for subtle bold-emphasis detection.
+            val inkDensity = estimateInkDensity(crop)
+
+            // Scale to exact height 48, aspect-preserving width clamped [32..1600].
+            val targetRecW = ((crop.width.toFloat() / crop.height.coerceAtLeast(1).toFloat()) * REC_INPUT_H)
+                .roundToInt()
+                .coerceIn(32, REC_MAX_WIDTH)
+
+            val decoded = createBgrSymmetricTensor(crop, width = targetRecW, height = REC_INPUT_H).use { recTensor ->
+                recSession.run(mapOf(recInputName to recTensor)).use { recOut ->
+                    val outVal = recOut.get("fetch_name_0").orElse(null) ?: recOut.firstOrNull()?.value
+                    if (outVal == null) {
+                        DecodedLine("", 0f)
+                    } else {
+                        val tensorData = readFloatTensor(outVal)
+                        val shape = tensorData.shape
+                        val timeSteps = when {
+                            shape.size >= 3 -> shape[1].toInt()
+                            shape.size == 2 -> shape[0].toInt()
+                            else -> 0
+                        }
+                        val vocabSize = when {
+                            shape.size >= 3 -> shape[2].toInt()
+                            shape.size == 2 -> shape[1].toInt()
+                            else -> 0
+                        }
+                        CtcGreedyDecoder.decode(
+                            logits = tensorData.data,
+                            timeSteps = timeSteps,
+                            vocabSize = vocabSize,
+                            dict = dict,
+                        )
+                    }
+                }
+            }
+
+            if (crop !== bitmap) crop.recycle()
+
+            if (decoded.text.isNotBlank()) {
+                recognized.add(
+                    RecognizedOcrLine(
+                        text = decoded.text,
+                        rect = box,
+                        confidence = decoded.confidence,
+                        inkDensity = inkDensity,
+                    ),
+                )
+            }
+        }
+
+        return recognized
+    }
+
+    private fun runSlaNetTable(
+        tableCrop: Bitmap,
+        tableFile: File,
+        tableYml: File,
+        ocrTokens: List<TableOcrToken>,
+        nThreads: Int,
     ): String {
-        val inputName = session.inputNames.firstOrNull()
-            ?: return "$label model missing input tensor."
-        return createFixedCropTensor(crop, width = width, height = height).use { tensor ->
-            session.run(mapOf(inputName to tensor)).use {
-                "ONNX $label executed offline — attach vocab/HTML tokenizer decoder (see docs/PADDLE_INTEGRATION.md)."
+        val tableSession = getOrCreateSession(tableFile, nThreads)
+        val tableDict = getCharacterDict(tableYml)
+        val inputName = tableSession.inputNames.firstOrNull()
+            ?: return SlaNetTableDecoder.decodeToHtml(FloatArray(0), FloatArray(0), 0, 0, emptyList(), 1f, 1f, ocrTokens)
+
+        val (paddedBitmap, contentW, contentH) = padTopLeftSquare(tableCrop, TABLE_INPUT_SIDE)
+        return try {
+            createBgrImageNetTensor(paddedBitmap, width = TABLE_INPUT_SIDE, height = TABLE_INPUT_SIDE).use { tensor ->
+                tableSession.run(mapOf(inputName to tensor)).use { outs ->
+                    val quadsVal = outs.get("fetch_name_0").orElse(null)
+                    val logitsVal = outs.get("fetch_name_1").orElse(null)
+                    if (quadsVal == null || logitsVal == null) {
+                        return@use SlaNetTableDecoder.decodeToHtml(
+                            FloatArray(0), FloatArray(0), 0, 0, emptyList(), contentW, contentH, ocrTokens,
+                        )
+                    }
+                    val quadsData = readFloatTensor(quadsVal)
+                    val logitsData = readFloatTensor(logitsVal)
+                    val shape = logitsData.shape
+                    val timeSteps = if (shape.size >= 3) shape[1].toInt() else 0
+                    val vocabSize = if (shape.size >= 3) shape[2].toInt() else 0
+                    SlaNetTableDecoder.decodeToHtml(
+                        structureLogits = logitsData.data,
+                        cellQuads = quadsData.data,
+                        timeSteps = timeSteps,
+                        vocabSize = vocabSize,
+                        tableDict = tableDict,
+                        contentWidth = contentW,
+                        contentHeight = contentH,
+                        ocrTokens = ocrTokens,
+                    )
+                }
+            }
+        } finally {
+            if (paddedBitmap !== tableCrop) paddedBitmap.recycle()
+        }
+    }
+
+    /**
+     * Groups individual OCR lines into cohesive Heading, Bold Emphasis, and Paragraph regions
+     * using relative line height (`> 1.35x` median) and stroke ink density (`> 1.28x` median).
+     */
+    internal fun groupLinesIntoRegions(lines: List<RecognizedOcrLine>): List<ExtractedRegion> {
+        val sortedHeights = lines.map { it.rect.height }.sorted()
+        val medianHeight = sortedHeights[sortedHeights.size / 2].coerceAtLeast(0.01f)
+        val sortedInk = lines.map { it.inkDensity }.sorted()
+        val medianInk = sortedInk[sortedInk.size / 2].coerceAtLeast(0.02f)
+
+        val regions = mutableListOf<ExtractedRegion>()
+        val paraBuffer = mutableListOf<RecognizedOcrLine>()
+
+        fun flushParagraph() {
+            if (paraBuffer.isEmpty()) return
+            val rect = NormalizedRect(
+                left = paraBuffer.minOf { it.rect.left },
+                top = paraBuffer.minOf { it.rect.top },
+                right = paraBuffer.maxOf { it.rect.right },
+                bottom = paraBuffer.maxOf { it.rect.bottom },
+            ).clamped()
+            val hasBold = paraBuffer.any { it.inkDensity > medianInk * 1.28f }
+            val text = paraBuffer.joinToString(" ") { line ->
+                if (line.inkDensity > medianInk * 1.28f && paraBuffer.size > 1) {
+                    "**${line.text}**"
+                } else {
+                    line.text
+                }
+            }
+            val avgConf = paraBuffer.map { it.confidence }.average().toFloat()
+            val idx = regions.size
+            regions.add(
+                ExtractedRegion(
+                    index = idx,
+                    code = "%02d".format(idx + 1),
+                    label = if (hasBold) "Bold / Text" else "Text Block",
+                    type = if (hasBold) OcrRegionType.EMPHASIS else OcrRegionType.TEXT,
+                    rect = rect,
+                    rawText = if (hasBold && paraBuffer.size == 1) "**$text**" else text,
+                    confidence = avgConf,
+                    verified = avgConf >= 0.80f,
+                ),
+            )
+            paraBuffer.clear()
+        }
+
+        for (line in lines) {
+            val isHeading = line.rect.height > medianHeight * 1.35f && line.text.length <= 120
+            if (isHeading) {
+                flushParagraph()
+                val idx = regions.size
+                regions.add(
+                    ExtractedRegion(
+                        index = idx,
+                        code = "%02d".format(idx + 1),
+                        label = "Heading",
+                        type = OcrRegionType.HEADING,
+                        rect = line.rect,
+                        rawText = "# ${line.text}",
+                        confidence = line.confidence,
+                        verified = line.confidence >= 0.80f,
+                    ),
+                )
+                continue
+            }
+
+            if (paraBuffer.isNotEmpty()) {
+                val prev = paraBuffer.last()
+                val verticalGap = line.rect.top - prev.rect.bottom
+                val sameLine = abs(line.rect.top - prev.rect.top) < medianHeight * 0.5f
+                if (!sameLine && verticalGap > medianHeight * 1.4f) {
+                    flushParagraph()
+                }
+            }
+            paraBuffer.add(line)
+        }
+        flushParagraph()
+        return regions
+    }
+
+    private fun joinLinesWithEmphasis(lines: List<RecognizedOcrLine>): String {
+        if (lines.isEmpty()) return ""
+        val sortedInk = lines.map { it.inkDensity }.sorted()
+        val medianInk = sortedInk[sortedInk.size / 2].coerceAtLeast(0.02f)
+        return lines.joinToString(" ") { line ->
+            if (lines.size >= 3 && line.inkDensity > medianInk * 1.28f) {
+                "**${line.text}**"
+            } else {
+                line.text
             }
         }
     }
 
-    private fun createImageTensor(bitmap: Bitmap, maxSide: Int): OnnxTensor {
-        val (targetW, targetH) = PaddleTensorPreprocessor.alignedDimensions(
-            srcWidth = bitmap.width,
-            srcHeight = bitmap.height,
-            maxSide = maxSide,
-        )
-        return createFixedCropTensor(bitmap, width = targetW, height = targetH)
+    private fun averageConfidence(lines: List<RecognizedOcrLine>, fallback: Float): Float =
+        if (lines.isEmpty()) fallback else lines.map { it.confidence }.average().toFloat()
+
+    private fun estimateInkDensity(crop: Bitmap): Float {
+        val sample = preprocessor.capResolution(crop, 128)
+        val w = sample.width
+        val h = sample.height
+        val pixels = IntArray(w * h)
+        sample.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (sample !== crop) sample.recycle()
+        var dark = 0
+        for (c in pixels) {
+            val luma = 0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)
+            if (luma < 160f) dark++
+        }
+        return if (pixels.isEmpty()) 0f else dark.toFloat() / pixels.size.toFloat()
     }
 
-    private fun createFixedCropTensor(bitmap: Bitmap, width: Int, height: Int): OnnxTensor {
+    private fun rotateBitmap180(source: Bitmap): Bitmap {
+        val matrix = Matrix().apply { postRotate(180f) }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    }
+
+    private fun padTopLeftSquare(source: Bitmap, targetSize: Int): Triple<Bitmap, Float, Float> {
+        val scale = minOf(
+            targetSize.toFloat() / source.width.coerceAtLeast(1).toFloat(),
+            targetSize.toFloat() / source.height.coerceAtLeast(1).toFloat(),
+        )
+        val scaledW = (source.width * scale).roundToInt().coerceIn(1, targetSize)
+        val scaledH = (source.height * scale).roundToInt().coerceIn(1, targetSize)
+        val scaled = Bitmap.createScaledBitmap(source, scaledW, scaledH, true)
+        val canvasBitmap = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(canvasBitmap)
+        canvas.drawColor(Color.BLACK)
+        canvas.drawBitmap(scaled, 0f, 0f, null)
+        if (scaled !== source) scaled.recycle()
+        return Triple(canvasBitmap, scaledW.toFloat(), scaledH.toFloat())
+    }
+
+    private fun createRgbUnitTensor(bitmap: Bitmap, width: Int, height: Int): OnnxTensor {
         val resized = if (bitmap.width == width && bitmap.height == height) {
             bitmap
         } else {
@@ -386,62 +771,75 @@ class PaddleOnnxRuntime(
         }
         val pixels = IntArray(width * height)
         resized.getPixels(pixels, 0, width, 0, 0, width, height)
-        if (resized !== bitmap) {
-            resized.recycle()
-        }
-        val nchw = PaddleTensorPreprocessor.argbToNormalizedNchw(pixels, width, height)
-        val shape = longArrayOf(1L, 3L, height.toLong(), width.toLong())
-        return OnnxTensor.createTensor(getEnvironment(), FloatBuffer.wrap(nchw), shape)
+        if (resized !== bitmap) resized.recycle()
+        val nchw = PaddleTensorPreprocessor.argbToRgbUnitNchw(pixels, width, height)
+        return OnnxTensor.createTensor(getEnvironment(), FloatBuffer.wrap(nchw), longArrayOf(1L, 3L, height.toLong(), width.toLong()))
     }
 
-    private fun parseLayoutOutput(outputs: OrtSession.Result): List<DetectedRegion> {
-        val first = outputs.firstOrNull()?.value ?: return emptyList()
-        @Suppress("UNCHECKED_CAST")
-        val rows = when (first) {
-            is Array<*> -> first as? Array<FloatArray>
-            else -> null
-        } ?: return emptyList()
-
-        val parsed = mutableListOf<DetectedRegion>()
-        for (row in rows) {
-            // Standard Paddle PP-DocLayout export row: [classId, score, x1, y1, x2, y2] normalized.
-            if (row.size < 6) continue
-            val classId = row[0].toInt()
-            val score = row[1]
-            if (score < 0.45f) continue
-            val rect = NormalizedRect(row[2], row[3], row[4], row[5]).clamped()
-            if (!rect.isValid) continue
-            val type = mapDocLayoutClass(classId)
-            val idx = parsed.size
-            parsed.add(
-                DetectedRegion(
-                    index = idx,
-                    code = "%02d".format(idx + 1),
-                    label = when (type) {
-                        OcrRegionType.HEADING -> "Heading (H1)"
-                        OcrRegionType.TABLE -> "Merged Table"
-                        OcrRegionType.EQUATION -> "LaTeX Equation"
-                        OcrRegionType.FIGURE -> "Figure Plate"
-                        OcrRegionType.EMPHASIS -> "Bold / Italic"
-                        OcrRegionType.TEXT -> "Body Text"
-                    },
-                    type = type,
-                    rect = rect,
-                    confidence = score,
-                ),
-            )
+    private fun createBgrImageNetTensor(bitmap: Bitmap, width: Int, height: Int): OnnxTensor {
+        val resized = if (bitmap.width == width && bitmap.height == height) {
+            bitmap
+        } else {
+            Bitmap.createScaledBitmap(bitmap, width, height, true)
         }
-        return parsed.sortedBy { it.rect.top }.mapIndexed { index, region ->
-            region.copy(index = index, code = "%02d".format(index + 1))
+        val pixels = IntArray(width * height)
+        resized.getPixels(pixels, 0, width, 0, 0, width, height)
+        if (resized !== bitmap) resized.recycle()
+        val nchw = PaddleTensorPreprocessor.argbToBgrImageNetNchw(pixels, width, height)
+        return OnnxTensor.createTensor(getEnvironment(), FloatBuffer.wrap(nchw), longArrayOf(1L, 3L, height.toLong(), width.toLong()))
+    }
+
+    private fun createBgrSymmetricTensor(bitmap: Bitmap, width: Int, height: Int): OnnxTensor {
+        val resized = if (bitmap.width == width && bitmap.height == height) {
+            bitmap
+        } else {
+            Bitmap.createScaledBitmap(bitmap, width, height, true)
+        }
+        val pixels = IntArray(width * height)
+        resized.getPixels(pixels, 0, width, 0, 0, width, height)
+        if (resized !== bitmap) resized.recycle()
+        val nchw = PaddleTensorPreprocessor.argbToBgrSymmetricNchw(pixels, width, height)
+        return OnnxTensor.createTensor(getEnvironment(), FloatBuffer.wrap(nchw), longArrayOf(1L, 3L, height.toLong(), width.toLong()))
+    }
+
+    private data class FloatTensorData(val data: FloatArray, val shape: LongArray)
+
+    private fun readFloatTensor(value: OnnxValue): FloatTensorData {
+        if (value is OnnxTensor) {
+            val shape = value.info.shape
+            val buffer = value.floatBuffer
+            if (buffer != null) {
+                val dup = buffer.duplicate()
+                dup.rewind()
+                val arr = FloatArray(dup.remaining())
+                dup.get(arr)
+                return FloatTensorData(arr, shape)
+            }
+        }
+        val raw = value.value
+        val out = mutableListOf<Float>()
+        val shape = mutableListOf<Long>()
+        inferShape(raw, shape)
+        flattenFloats(raw, out)
+        return FloatTensorData(out.toFloatArray(), shape.toLongArray())
+    }
+
+    private fun inferShape(obj: Any?, dims: MutableList<Long>) {
+        when (obj) {
+            is FloatArray -> dims.add(obj.size.toLong())
+            is Array<*> -> {
+                dims.add(obj.size.toLong())
+                if (obj.isNotEmpty()) inferShape(obj[0], dims)
+            }
         }
     }
 
-    private fun mapDocLayoutClass(classId: Int): OcrRegionType = when (classId) {
-        0 -> OcrRegionType.HEADING     // paragraph_title / title
-        2 -> OcrRegionType.TABLE       // table
-        3 -> OcrRegionType.EQUATION    // formula
-        4 -> OcrRegionType.FIGURE      // figure / chart
-        else -> OcrRegionType.TEXT
+    private fun flattenFloats(obj: Any?, out: MutableList<Float>) {
+        when (obj) {
+            is FloatArray -> for (f in obj) out.add(f)
+            is Array<*> -> for (elem in obj) flattenFloats(elem, out)
+            is Number -> out.add(obj.toFloat())
+        }
     }
 
     private fun detectWithProjectionProfile(bitmap: Bitmap): List<DetectedRegion> {
@@ -460,14 +858,12 @@ class PaddleOnnxRuntime(
     }
 
     companion object {
-        const val DOCLAYOUT_INPUT_SIDE = 640
+        const val DOCLAYOUT_INPUT_SIDE = 800
         const val OCR_DET_INPUT_SIDE = 960
-        const val CLS_INPUT_W = 192
-        const val CLS_INPUT_H = 48
-        const val REC_INPUT_W = 320
+        const val CLS_INPUT_W = 160
+        const val CLS_INPUT_H = 80
         const val REC_INPUT_H = 48
+        const val REC_MAX_WIDTH = 1600
         const val TABLE_INPUT_SIDE = 488
-        const val FORMULA_INPUT_W = 384
-        const val FORMULA_INPUT_H = 384
     }
 }

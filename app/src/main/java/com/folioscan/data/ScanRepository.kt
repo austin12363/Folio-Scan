@@ -156,6 +156,41 @@ class ScanRepository(
         )
     }
 
+    /**
+     * Persists inline user edits to a single region's text and immediately recomputes the
+     * parent document's assembled `rawMarkdown` in Room.
+     */
+    suspend fun updateRegionText(
+        documentId: String,
+        regionIndex: Int,
+        newRawText: String,
+    ) {
+        dao.updateRegionRawText(documentId, regionIndex, newRawText)
+        val updatedRegions = dao.getRegions(documentId)
+        val recomputed = updatedRegions.joinToString("\n\n") { it.rawText }
+        dao.updateDocumentMarkdown(
+            documentId = documentId,
+            rawMarkdown = recomputed,
+            updatedAtEpochMs = System.currentTimeMillis(),
+        )
+    }
+
+    /**
+     * Renames a scanned document plate in Room.
+     */
+    suspend fun renameDocument(
+        documentId: String,
+        newTitle: String,
+    ) {
+        val cleaned = newTitle.trim()
+        if (cleaned.isEmpty()) return
+        dao.updateDocumentTitle(
+            documentId = documentId,
+            title = cleaned,
+            updatedAtEpochMs = System.currentTimeMillis(),
+        )
+    }
+
     suspend fun deleteDocument(documentId: String) {
         dao.deleteDocumentById(documentId)
         withContext(Dispatchers.IO) {

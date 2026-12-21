@@ -300,7 +300,7 @@ class TwoStageOcrPipeline(
         cancelled.set(false)
         val startMs = System.currentTimeMillis()
         val modelSpec = ModelCatalog.findById(options.modelId)
-            ?: ModelCatalog.requireById(ModelCatalog.MODEL_ID_PADDLE_VL)
+            ?: ModelCatalog.requireById(ModelCatalog.MODEL_ID_PP_OCR_V5)
         val engineToken = modelSpec.token
         val initialStatus = checkStatus(modelSpec.id)
 
@@ -346,6 +346,7 @@ class TwoStageOcrPipeline(
         }
 
         val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val suggestedTitle = deriveSuggestedTitle(result.regions)
 
         onProgress(
             OcrProgress(
@@ -363,7 +364,24 @@ class TwoStageOcrPipeline(
         result.copy(
             elapsedMs = elapsedMs,
             processedImagePath = processedPath,
+            suggestedTitle = suggestedTitle,
         )
+    }
+
+    private fun deriveSuggestedTitle(regions: List<ExtractedRegion>): String? {
+        val heading = regions.firstOrNull { it.type == OcrRegionType.HEADING && it.rawText.isNotBlank() }?.rawText
+        val candidate = heading
+            ?: regions.firstOrNull {
+                val t = it.rawText.trim()
+                t.isNotEmpty() && !t.startsWith("<!--") && !t.startsWith("<table")
+            }?.rawText
+            ?: return null
+        val cleaned = candidate
+            .removePrefix("#")
+            .replace(Regex("[*_`]+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return cleaned.takeIf { it.isNotEmpty() }?.take(60)
     }
 
     private fun runOnnxPpOcrV5(
@@ -513,6 +531,10 @@ class TwoStageOcrPipeline(
             ModelCatalog.MODEL_ID_PP_STRUCTURE_V3,
             ModelCatalog.FILE_PP_DOCLAYOUT,
         )
+        val docLayoutYml = modelDownloadManager.findArtifactFile(
+            ModelCatalog.MODEL_ID_PP_STRUCTURE_V3,
+            ModelCatalog.FILE_PP_DOCLAYOUT_YML,
+        )
         val layoutLabel = if (docLayoutFile != null) "PP-DocLayout ONNX" else "Projection Layout"
 
         onProgress(
@@ -529,8 +551,8 @@ class TwoStageOcrPipeline(
         )
         checkCancelled()
 
-        val detectedRegions = when (val onnx = onnxRuntime.detectLayoutRegions(pageBitmap, docLayoutFile, options.nThreads)) {
-            is OnnxInferenceResult.Success -> onnx.value
+        val detectedRegions = when (val onnx = onnxRuntime.detectLayoutRegions(pageBitmap, docLayoutFile, docLayoutYml, options.nThreads)) {
+            is OnnxInferenceResult.Success -> onnx.value.ifEmpty { detectRegionsProjectionProfile(pageBitmap) }
             else -> detectRegionsProjectionProfile(pageBitmap)
         }
         val total = detectedRegions.size.coerceAtLeast(1)

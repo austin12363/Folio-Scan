@@ -34,7 +34,7 @@ data class DeviceMemorySnapshot(
         if (!isCautionFor(spec)) return null
         val availableGb = availableRamMb / 1024.0
         val availText = "%.1f".format(availableGb)
-        val fallbackToken = ModelCatalog.findById(recommendedModelId)?.token ?: "PP-STRUCT-V3"
+        val fallbackToken = ModelCatalog.findById(recommendedModelId)?.token ?: "PP-OCR-V5"
         return "${spec.token} needs ~${spec.ramLabel} peak RAM ($availText GB free on ~${ramTierGb} GB device). " +
             "Consider $fallbackToken or keeping Isolated :ocr enabled."
     }
@@ -63,8 +63,7 @@ class DeviceMemoryMonitor(private val context: Context) {
         }
 
         val recommendedId = when {
-            tierGb >= 8 && !memoryInfo.lowMemory -> ModelCatalog.MODEL_ID_PADDLE_VL
-            tierGb >= 4 -> ModelCatalog.MODEL_ID_PP_STRUCTURE_V3
+            tierGb >= 4 && !memoryInfo.lowMemory -> ModelCatalog.MODEL_ID_PP_STRUCTURE_V3
             else -> ModelCatalog.MODEL_ID_PP_OCR_V5
         }
 

@@ -101,6 +101,7 @@ fun ScanScreen(
     onRequestCameraPermission: () -> Unit = {},
     onImportImage: () -> Unit = {},
     onBitmapCaptured: ((Bitmap) -> Unit)? = null,
+    onOpenModels: (() -> Unit)? = null,
 ) {
     val isInspection = LocalInspectionMode.current
     val context = LocalContext.current
@@ -328,6 +329,14 @@ fun ScanScreen(
                         contentColor = vfInk,
                         onClick = onImportImage,
                     )
+                    if (!activeModel.installed && onOpenModels != null) {
+                        ViewfinderToggleChip(
+                            label = "Get ${activeModel.token}",
+                            borderColor = quadStroke,
+                            contentColor = vfInk,
+                            onClick = onOpenModels,
+                        )
+                    }
                 }
             }
         }

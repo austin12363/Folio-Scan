@@ -72,7 +72,7 @@ class OcrForegroundService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                val modelId = intent.getStringExtra(EXTRA_MODEL_ID) ?: ModelCatalog.MODEL_ID_PADDLE_VL
+                val modelId = intent.getStringExtra(EXTRA_MODEL_ID) ?: ModelCatalog.MODEL_ID_PP_OCR_V5
                 val useVulkan = intent.getBooleanExtra(EXTRA_USE_VULKAN, true)
                 val maxCropRes = intent.getIntExtra(EXTRA_MAX_CROP_RES, 1600)
                 val softGrayscale = intent.getBooleanExtra(EXTRA_SOFT_GRAYSCALE, true)
@@ -360,7 +360,7 @@ class OcrForegroundService : Service() {
             context: Context,
             documentId: String,
             imagePath: String,
-            modelId: String = ModelCatalog.MODEL_ID_PADDLE_VL,
+            modelId: String = ModelCatalog.MODEL_ID_PP_OCR_V5,
             useVulkan: Boolean = true,
             maxCropResolutionPx: Int = 1600,
             softGrayscale: Boolean = true,

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,18 +26,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
@@ -47,6 +54,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -57,6 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.folioscan.export.HtmlTableParser
+import com.folioscan.export.VMergeState
 import com.folioscan.ui.CompareTab
 import com.folioscan.ui.ExportFormat
 import com.folioscan.ui.FolioScanSampleData
@@ -84,7 +94,7 @@ import java.io.File
 
 @Composable
 fun CompareScreen(
-    doc: ScanDoc,
+    doc: ScanDoc?,
     regions: List<OcrRegion>,
     rawMarkdown: String,
     selectedTab: CompareTab,
@@ -99,8 +109,183 @@ fun CompareScreen(
     onCopyMarkdown: () -> Unit,
     onExportClick: (ExportFormat) -> Unit,
     modifier: Modifier = Modifier,
+    onUpdateRegionText: ((regionIndex: Int, newText: String) -> Unit)? = null,
+    onRenameDoc: ((String) -> Unit)? = null,
+    onDeleteDoc: (() -> Unit)? = null,
+    onStartScan: (() -> Unit)? = null,
 ) {
-    Column(modifier = modifier.fillMaxSize()) {
+    if (doc == null) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(18.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ProofPlateIconButton(
+                    contentDescription = "Back to library",
+                    onClick = onBack,
+                ) {
+                    ProofBackIcon(
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Text(
+                    text = "Compare",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+            CrosshairPlateFrame(
+                backgroundColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentPadding = 18.dp,
+                showAllCorners = true,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "No scan selected",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "Capture or import a page first to inspect extracted text, edit regions inline, and export .DOCX or .MD.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (onStartScan != null) {
+                        ProofPlatePrimaryButton(
+                            text = "Scan Paper",
+                            onClick = onStartScan,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    var editingRegionIndex by remember(doc.id) { mutableStateOf<Int?>(null) }
+    var editDraft by remember(doc.id) { mutableStateOf("") }
+    var showRenameDialog by remember(doc.id) { mutableStateOf(false) }
+    var renameDraft by remember(doc.id, doc.title) { mutableStateOf(doc.title) }
+    var showDeleteConfirm by remember(doc.id) { mutableStateOf(false) }
+
+    if (showRenameDialog && onRenameDoc != null) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            shape = MaterialTheme.shapes.small,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            title = {
+                Text(
+                    text = "Rename Scan",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            },
+            text = {
+                Column {
+                    BasicTextField(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onBackground,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                    )
+                    HairlineDivider(color = MaterialTheme.colorScheme.onBackground)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameDoc(renameDraft)
+                        showRenameDialog = false
+                    },
+                ) {
+                    Text(
+                        text = "SAVE",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text(
+                        text = "CANCEL",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+        )
+    }
+
+    if (showDeleteConfirm && onDeleteDoc != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            shape = MaterialTheme.shapes.small,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            title = {
+                Text(
+                    text = "Delete ${doc.plate}?",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            },
+            text = {
+                Text(
+                    text = "Removes \"${doc.title}\" and its saved local images from this phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteDoc()
+                    },
+                ) {
+                    Text(
+                        text = "DELETE",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(
+                        text = "CANCEL",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+        )
+    }
+
+    val mdFilename = remember(doc.title, doc.id) {
+        val slug = doc.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        "${slug.ifEmpty { doc.id }}.md"
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding(),
+    ) {
         // Header + Hairline Tabs
         Column(
             modifier = Modifier
@@ -128,17 +313,71 @@ fun CompareScreen(
                     }
                     Text(
                         text = doc.title,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(
+                                if (onRenameDoc != null) {
+                                    Modifier.clickable {
+                                        renameDraft = doc.title
+                                        showRenameDialog = true
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 ProofSealBadge(
                     label = if (eqVerified) "PASS" else doc.plate,
                     tone = if (eqVerified) SealBadgeTone.PASS else SealBadgeTone.SEAL,
                 )
+            }
+
+            if (onRenameDoc != null || onDeleteDoc != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (onRenameDoc != null) {
+                        Text(
+                            text = "RENAME",
+                            style = FolioScanTokens.mono.tokenBar,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clickable {
+                                    renameDraft = doc.title
+                                    showRenameDialog = true
+                                }
+                                .padding(vertical = 8.dp),
+                        )
+                    }
+                    if (onDeleteDoc != null) {
+                        Text(
+                            text = "DELETE",
+                            style = FolioScanTokens.mono.tokenBar,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clickable { showDeleteConfirm = true }
+                                .padding(vertical = 8.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = doc.modelToken,
+                        style = FolioScanTokens.mono.tokenBar,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                }
             }
 
             Row(
@@ -146,7 +385,7 @@ fun CompareScreen(
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .selectableGroup()
-                    .padding(top = 6.dp),
+                    .padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 CompareTab.entries.forEach { tab ->
@@ -169,98 +408,134 @@ fun CompareScreen(
         ) {
             when (selectedTab) {
                 CompareTab.SPLIT -> {
-                    item(key = "split_hint") {
-                        Text(
-                            text = "TAP REGION 01–04 TO LOCK 1:1 FOCUS",
-                            style = FolioScanTokens.mono.tokenBar,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                    }
-                    item(key = "split_preview") {
-                        val isInspection = LocalInspectionMode.current
-                        val pageBitmap by produceState(
-                            initialValue = null as android.graphics.Bitmap?,
-                            key1 = doc.processedImagePath,
-                            key2 = isInspection,
-                        ) {
-                            val path = doc.processedImagePath
-                            if (!isInspection && !path.isNullOrBlank()) {
-                                value = withContext(Dispatchers.IO) {
-                                    val file = File(path)
-                                    if (file.isFile) {
-                                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                                        BitmapFactory.decodeFile(file.absolutePath, opts)
-                                    } else {
-                                        null
-                                    }
-                                }
-                            } else {
-                                value = null
-                            }
+                    if (regions.isEmpty()) {
+                        item(key = "no_regions") {
+                            Text(
+                                text = "No text regions were detected on this page.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 24.dp),
+                            )
                         }
-
-                        CrosshairPlateFrame(
-                            backgroundColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            contentPadding = 8.dp,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(192.dp),
+                    } else {
+                        item(key = "split_hint") {
+                            Text(
+                                text = "TAP A REGION TO FOCUS OR EDIT INLINE",
+                                style = FolioScanTokens.mono.tokenBar,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                        }
+                        item(key = "split_preview") {
+                            val isInspection = LocalInspectionMode.current
+                            val pageBitmap by produceState(
+                                initialValue = null as android.graphics.Bitmap?,
+                                key1 = doc.processedImagePath,
+                                key2 = isInspection,
                             ) {
-                                if (pageBitmap != null) {
-                                    Image(
-                                        bitmap = pageBitmap!!.asImageBitmap(),
-                                        contentDescription = doc.title,
-                                        contentScale = ContentScale.Fit,
+                                val path = doc.processedImagePath
+                                if (!isInspection && !path.isNullOrBlank()) {
+                                    value = withContext(Dispatchers.IO) {
+                                        val file = File(path)
+                                        if (file.isFile) {
+                                            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                                            BitmapFactory.decodeFile(file.absolutePath, opts)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                } else {
+                                    value = null
+                                }
+                            }
+
+                            CrosshairPlateFrame(
+                                backgroundColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                contentPadding = 8.dp,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(210.dp),
+                                ) {
+                                    if (pageBitmap != null) {
+                                        Image(
+                                            bitmap = pageBitmap!!.asImageBitmap(),
+                                            contentDescription = doc.title,
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                    SplitPreviewCanvas(
+                                        regions = regions,
+                                        selectedRegionId = selectedRegionId,
+                                        drawPlaceholderPage = pageBitmap == null,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
-                                SplitPreviewCanvas(
-                                    regions = regions,
-                                    selectedRegionId = selectedRegionId,
-                                    drawWireframePage = pageBitmap == null,
-                                    modifier = Modifier.fillMaxSize(),
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            HairlineDivider()
+                        }
+
+                        items(items = regions, key = { it.id }) { region ->
+                            val isSelected = region.id == selectedRegionId
+                            val isEditing = editingRegionIndex == region.regionIndex
+                            val isFlagged = !eqVerified && !region.verified
+
+                            if (isEditing && onUpdateRegionText != null) {
+                                InlineRegionEditor(
+                                    region = region,
+                                    draft = editDraft,
+                                    onDraftChange = { editDraft = it },
+                                    onSave = {
+                                        onUpdateRegionText(region.regionIndex, editDraft)
+                                        editingRegionIndex = null
+                                    },
+                                    onCancel = { editingRegionIndex = null },
+                                )
+                            } else {
+                                SplitRegionRow(
+                                    region = region,
+                                    selected = isSelected,
+                                    flagged = isFlagged,
+                                    onClick = { onSelectRegion(region.id) },
+                                    onEditClick = if (isSelected && onUpdateRegionText != null) {
+                                        {
+                                            editDraft = region.rawPreview
+                                            editingRegionIndex = region.regionIndex
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 )
                             }
+                            HairlineDivider()
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        HairlineDivider()
-                    }
-                    items(items = regions, key = { it.id }) { region ->
-                        val isSelected = region.id == selectedRegionId
-                        val isFlagged = !eqVerified && (!region.verified || (regions.all { it.verified } && region.id == 4))
-                        SplitRegionRow(
-                            region = region,
-                            selected = isSelected,
-                            flagged = isFlagged,
-                            onClick = { onSelectRegion(region.id) },
-                        )
-                        HairlineDivider()
-                    }
-                    item(key = "split_verify") {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        val flaggedRegion = regions.firstOrNull { !it.verified }
-                        if (!eqVerified) {
-                            ProofCautionBanner(
-                                message = if (flaggedRegion != null) {
-                                    "${flaggedRegion.label} verification pending"
-                                } else {
-                                    "Eq. 2 subscript check pending"
-                                },
-                                actionLabel = "Verify",
-                                onAction = onVerifyEqFlag,
-                            )
-                        } else {
-                            ProofVerifiedBanner(message = "ALL ${regions.size} REGIONS VERIFIED · 1:1 PARITY")
+
+                        item(key = "split_verify") {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            val flaggedRegion = regions.firstOrNull { !it.verified }
+                            if (!eqVerified && flaggedRegion != null) {
+                                ProofCautionBanner(
+                                    message = "${flaggedRegion.label} verification pending",
+                                    actionLabel = "Verify",
+                                    onAction = onVerifyEqFlag,
+                                )
+                            } else {
+                                ProofVerifiedBanner(
+                                    message = "ALL ${regions.size} REGIONS VERIFIED · 1:1 PARITY",
+                                )
+                            }
                         }
                     }
                 }
 
                 CompareTab.RENDERED -> {
                     item(key = "rendered_content") {
-                        RenderedSoftcopyPane(
+                        DynamicRenderedSoftcopyPane(
+                            regions = regions,
+                            rawMarkdown = rawMarkdown,
                             showRawLatex = showRawLatex,
                             onToggleRawLatex = onToggleRawLatex,
                         )
@@ -270,6 +545,7 @@ fun CompareScreen(
                 CompareTab.RAW_MD -> {
                     item(key = "raw_md_content") {
                         RawMarkdownPane(
+                            filename = mdFilename,
                             rawMarkdown = rawMarkdown,
                             onCopy = onCopyMarkdown,
                         )
@@ -302,72 +578,143 @@ fun CompareScreen(
 }
 
 @Composable
+private fun InlineRegionEditor(
+    region: OcrRegion,
+    draft: String,
+    onDraftChange: (String) -> Unit,
+    onSave: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(FolioScanTokens.colors.sealContainer.copy(alpha = 0.28f))
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "EDITING ${region.code} · ${region.label.uppercase()}",
+            style = FolioScanTokens.mono.tokenBar,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 84.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                .border(1.dp, MaterialTheme.colorScheme.onBackground)
+                .padding(10.dp),
+        ) {
+            BasicTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                textStyle = FolioScanTokens.mono.codeBlock.copy(
+                    color = MaterialTheme.colorScheme.onBackground,
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.onBackground),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ProofPlateOutlineButton(
+                text = "Cancel",
+                onClick = onCancel,
+                modifier = Modifier.weight(1f),
+            )
+            ProofPlatePrimaryButton(
+                text = "Save",
+                onClick = onSave,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
 private fun SplitRegionRow(
     region: OcrRegion,
     selected: Boolean,
     flagged: Boolean,
     onClick: () -> Unit,
+    onEditClick: (() -> Unit)? = null,
 ) {
     val rowBg = if (selected) {
         FolioScanTokens.colors.sealContainer.copy(alpha = 0.45f)
     } else {
         Color.Transparent
     }
-    val rowAlpha = if (selected) 1f else 0.42f
+    val rowAlpha = if (selected) 1f else 0.45f
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 56.dp)
             .background(rowBg)
             .clickable(onClick = onClick)
             .semantics { role = Role.Button }
             .alpha(rowAlpha)
             .padding(horizontal = 4.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Numbered index box
-        Box(
+        Row(
             modifier = Modifier
-                .size(26.dp)
-                .background(
-                    if (selected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
-                )
-                .border(1.dp, MaterialTheme.colorScheme.onBackground),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = region.code,
-                style = FolioScanTokens.mono.indexLabel,
-                color = if (selected) {
-                    MaterialTheme.colorScheme.background
-                } else {
-                    MaterialTheme.colorScheme.onBackground
-                },
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
+                    )
+                    .border(1.dp, MaterialTheme.colorScheme.onBackground),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = region.code,
+                    style = FolioScanTokens.mono.indexLabel,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.background
+                    } else {
+                        MaterialTheme.colorScheme.onBackground
+                    },
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = region.label,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = region.rawPreview,
+                    style = FolioScanTokens.mono.tokenBar,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (selected) 6 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            ProofSealBadge(
+                label = if (flagged) "FLAG" else "OK",
+                tone = if (flagged) SealBadgeTone.CAUTION else SealBadgeTone.PASS,
             )
         }
 
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = region.label,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = region.rawPreview,
-                style = FolioScanTokens.mono.tokenBar,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
+        if (onEditClick != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            ProofPlateOutlineButton(
+                text = "Edit Text",
+                onClick = onEditClick,
+                borderColor = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
-
-        ProofSealBadge(
-            label = if (flagged) "FLAG" else "OK",
-            tone = if (flagged) SealBadgeTone.CAUTION else SealBadgeTone.PASS,
-        )
     }
 }
 
@@ -376,12 +723,11 @@ private fun SplitPreviewCanvas(
     regions: List<OcrRegion>,
     selectedRegionId: Int,
     modifier: Modifier = Modifier,
-    drawWireframePage: Boolean = true,
+    drawPlaceholderPage: Boolean = true,
 ) {
     val pageSoft = MaterialTheme.colorScheme.surfaceVariant
     val hairline = FolioScanTokens.colors.hairline
     val ink = MaterialTheme.colorScheme.onBackground
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val sealContainer = FolioScanTokens.colors.sealContainer
     val ground = MaterialTheme.colorScheme.background
 
@@ -399,20 +745,7 @@ private fun SplitPreviewCanvas(
     )
 
     val density = LocalDensity.current
-    val eqSizePx = with(density) { MaterialTheme.typography.bodyLarge.fontSize.toPx() }
-    val badgeSizePx = with(density) { FolioScanTokens.mono.sealStamp.fontSize.toPx() * 0.9f }
-
-    val eqPaint = remember(ink, eqSizePx) {
-        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = ink.copy(alpha = 0.82f).toArgb()
-            textSize = eqSizePx
-            typeface = android.graphics.Typeface.create(
-                android.graphics.Typeface.SERIF,
-                android.graphics.Typeface.ITALIC,
-            )
-            textAlign = android.graphics.Paint.Align.CENTER
-        }
-    }
+    val badgeSizePx = with(density) { FolioScanTokens.mono.sealStamp.fontSize.toPx() * 0.85f }
     val badgePaint = remember(badgeSizePx) {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             textSize = badgeSizePx
@@ -425,49 +758,39 @@ private fun SplitPreviewCanvas(
     }
 
     Canvas(modifier = modifier) {
-        val sx = size.width / 280f
-        val sy = size.height / 242f
-
-        if (drawWireframePage) {
-            drawRect(pageSoft, Offset(20f * sx, 6f * sy), Size(240f * sx, 230f * sy))
-            drawRect(hairline, Offset(20f * sx, 6f * sy), Size(240f * sx, 230f * sy), style = Stroke(1.dp.toPx()))
-            drawRect(ink.copy(alpha = 0.72f), Offset(34f * sx, 23f * sy), Size(154f * sx, 8f * sy))
-            drawRect(muted.copy(alpha = 0.45f), Offset(34f * sx, 55f * sy), Size(208f * sx, 4f * sy))
-            drawRect(muted.copy(alpha = 0.40f), Offset(34f * sx, 66f * sy), Size(184f * sx, 4f * sy))
-            drawRect(hairline, Offset(34f * sx, 102f * sy), Size(212f * sx, 70f * sy), style = Stroke(1.2.dp.toPx()))
-            drawLine(hairline, Offset(34f * sx, 124f * sy), Offset(246f * sx, 124f * sy), 1.dp.toPx())
-            drawLine(hairline, Offset(94f * sx, 102f * sy), Offset(94f * sx, 172f * sy), 1.dp.toPx())
-            drawContext.canvas.nativeCanvas.drawText("∫ e⁻ˣ² dx = √π", 140f * sx, 216f * sy, eqPaint)
+        if (drawPlaceholderPage) {
+            drawRect(pageSoft, Offset.Zero, size)
+            drawRect(hairline, Offset.Zero, size, style = Stroke(1.dp.toPx()))
         }
 
         regions.forEach { region ->
             val isSelected = region.id == selectedRegionId
             val baseColor = roleColors[region.role] ?: ink
-            val strokeColor = if (isSelected) baseColor else baseColor.copy(alpha = 0.35f)
-            val top = region.yFraction * size.height
-            val boxH = region.hFraction * size.height
-            val boxLeft = 28f * sx
-            val boxW = 224f * sx
+            val strokeColor = if (isSelected) baseColor else baseColor.copy(alpha = 0.4f)
+            val left = region.xFraction.coerceIn(0f, 0.96f) * size.width
+            val top = region.yFraction.coerceIn(0f, 0.96f) * size.height
+            val boxW = (region.wFraction.coerceIn(0.04f, 1f) * size.width).coerceAtMost(size.width - left)
+            val boxH = (region.hFraction.coerceIn(0.04f, 1f) * size.height).coerceAtMost(size.height - top)
 
             if (isSelected) {
-                drawRect(sealContainer.copy(alpha = 0.45f), Offset(boxLeft, top), Size(boxW, boxH))
+                drawRect(sealContainer.copy(alpha = 0.4f), Offset(left, top), Size(boxW, boxH))
             }
             drawRect(
                 color = strokeColor,
-                topLeft = Offset(boxLeft, top),
+                topLeft = Offset(left, top),
                 size = Size(boxW, boxH),
-                style = Stroke(width = if (isSelected) 2.dp.toPx() else 1.2.dp.toPx()),
+                style = Stroke(width = if (isSelected) 2.dp.toPx() else 1.1.dp.toPx()),
             )
 
-            val badgeW = 24f * sx
-            val badgeH = 16f * sy
-            val badgeBg = if (isSelected) ink else baseColor.copy(alpha = 0.72f)
-            drawRect(badgeBg, Offset(boxLeft, top), Size(badgeW, badgeH))
+            val badgeW = 22.dp.toPx()
+            val badgeH = 14.dp.toPx()
+            val badgeBg = if (isSelected) ink else baseColor.copy(alpha = 0.78f)
+            drawRect(badgeBg, Offset(left, top), Size(badgeW, badgeH))
             badgePaint.color = (if (isSelected) ground else (roleLabelColors[region.role] ?: ground)).toArgb()
             drawContext.canvas.nativeCanvas.drawText(
                 region.code,
-                boxLeft + badgeW / 2f,
-                top + badgeH * 0.74f,
+                left + badgeW / 2f,
+                top + badgeH * 0.76f,
                 badgePaint,
             )
         }
@@ -475,7 +798,9 @@ private fun SplitPreviewCanvas(
 }
 
 @Composable
-private fun RenderedSoftcopyPane(
+private fun DynamicRenderedSoftcopyPane(
+    regions: List<OcrRegion>,
+    rawMarkdown: String,
     showRawLatex: Boolean,
     onToggleRawLatex: () -> Unit,
 ) {
@@ -485,95 +810,94 @@ private fun RenderedSoftcopyPane(
             .padding(top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(
-            text = "1. Thermal Conductivity Results",
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-
-        val paragraph = buildAnnotatedString {
-            append("The ")
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("measured flux") }
-            append(" across copper and aluminum plates showed ")
-            withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append("near-linear") }
-            append(" decay, confirming ")
-            withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
-                append("strong correlation")
-            }
-            append(" with Fourier’s law (")
-            withStyle(SpanStyle(fontFamily = FontFamily.Serif)) { append("R² = 0.994") }
-            append(").")
-        }
-        Text(
-            text = paragraph,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-
-        // Merged HTML/OOXML Table preview
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Table 1. Trial summary",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Text(
-                    text = "COLSPAN / ROWSPAN",
-                    style = FolioScanTokens.mono.tokenBar,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            MergedConductivityTable()
+        if (regions.isEmpty()) {
+            Text(
+                text = parseSimpleMarkdown(rawMarkdown.ifBlank { "No extracted text yet." }),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            return@Column
         }
 
-        // Interactive OMML Equation Plate (tap to reveal raw LaTeX)
-        CrosshairPlateFrame(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onToggleRawLatex)
-                .semantics { role = Role.Button },
-            backgroundColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-            contentPadding = 14.dp,
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
+        regions.forEach { region ->
+            when (region.role) {
+                RegionRole.HEADING -> {
                     Text(
-                        text = "OMML VALID",
-                        style = FolioScanTokens.mono.tokenBar,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = if (showRawLatex) "HIDE TEX" else "INSPECT TEX",
-                        style = FolioScanTokens.mono.tokenBar,
+                        text = region.rawPreview.replace(Regex("^#+\\s*"), ""),
+                        style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                 }
-                Text(
-                    text = "I = ∫₋∞∞ e⁻ˣ² dx = √π",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontFamily = FontFamily.Serif,
-                    ),
-                    color = MaterialTheme.colorScheme.onBackground,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                )
-                if (showRawLatex) {
-                    HairlineDivider()
+
+                RegionRole.TABLE -> {
+                    val parsed = remember(region.rawPreview) {
+                        HtmlTableParser.parse(region.rawPreview, preserveMergedSpans = true)
+                    }
+                    if (parsed.rows.isNotEmpty()) {
+                        DynamicHtmlTable(rows = parsed.rows)
+                    } else {
+                        Text(
+                            text = region.rawPreview,
+                            style = FolioScanTokens.mono.codeBlock,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                }
+
+                RegionRole.EQUATION -> {
+                    CrosshairPlateFrame(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onToggleRawLatex)
+                            .semantics { role = Role.Button },
+                        backgroundColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        contentPadding = 14.dp,
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "LATEX / OMML",
+                                    style = FolioScanTokens.mono.tokenBar,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = if (showRawLatex) "HIDE RAW" else "INSPECT RAW",
+                                    style = FolioScanTokens.mono.tokenBar,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                            Text(
+                                text = region.rawPreview.trim().removeSurrounding("$$").removeSurrounding("$"),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontFamily = FontFamily.Serif,
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                            )
+                            if (showRawLatex) {
+                                HairlineDivider()
+                                Text(
+                                    text = region.rawPreview,
+                                    style = FolioScanTokens.mono.codeBlock,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                RegionRole.EMPHASIS -> {
                     Text(
-                        text = "\$\$I = \\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}\$\$",
-                        style = FolioScanTokens.mono.codeBlock,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp),
+                        text = parseSimpleMarkdown(region.rawPreview),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
                 }
             }
@@ -582,70 +906,101 @@ private fun RenderedSoftcopyPane(
 }
 
 @Composable
-private fun MergedConductivityTable() {
+private fun DynamicHtmlTable(
+    rows: List<List<com.folioscan.export.ParsedTableCell>>,
+) {
     val hairline = FolioScanTokens.colors.hairline
     val headerBg = MaterialTheme.colorScheme.surfaceContainerLow
 
-    Column(modifier = Modifier.fillMaxWidth().border(1.dp, hairline)) {
-        // Header rows with simulated rowspan=2 and colspan=2
-        Row(modifier = Modifier.fillMaxWidth()) {
-            RenderedCell("Sample", isHeader = true, modifier = Modifier.weight(1.1f).heightIn(min = 48.dp).background(headerBg))
-            Column(modifier = Modifier.weight(2f)) {
-                RenderedCell("Conductivity (W/m·K)", isHeader = true, modifier = Modifier.fillMaxWidth().background(headerBg))
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    RenderedCell("Trial A", isHeader = true, modifier = Modifier.weight(1f).background(headerBg))
-                    RenderedCell("Trial B", isHeader = true, modifier = Modifier.weight(1f).background(headerBg))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .border(1.dp, hairline),
+    ) {
+        rows.forEach { row ->
+            Row {
+                row.forEach { cell ->
+                    if (cell.vMerge == VMergeState.CONTINUE) {
+                        Box(
+                            modifier = Modifier
+                                .width(84.dp * cell.gridSpan)
+                                .heightIn(min = 36.dp)
+                                .background(if (cell.isHeader) headerBg else Color.Transparent)
+                                .border(0.5.dp, hairline),
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .width(84.dp * cell.gridSpan)
+                                .heightIn(min = 36.dp)
+                                .background(if (cell.isHeader) headerBg else Color.Transparent)
+                                .border(0.5.dp, hairline)
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val cellText = buildAnnotatedString {
+                                cell.runs.forEach { run ->
+                                    withStyle(
+                                        SpanStyle(
+                                            fontWeight = if (run.bold || cell.isHeader) FontWeight.SemiBold else FontWeight.Normal,
+                                            fontStyle = if (run.italic) FontStyle.Italic else FontStyle.Normal,
+                                        ),
+                                    ) {
+                                        append(run.text)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = cellText,
+                                style = FolioScanTokens.mono.tokenBar,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
                 }
             }
-            RenderedCell("Status", isHeader = true, modifier = Modifier.weight(0.9f).heightIn(min = 48.dp).background(headerBg))
-        }
-        // Data rows
-        Row(modifier = Modifier.fillMaxWidth()) {
-            RenderedCell("Cu-101", isBold = true, modifier = Modifier.weight(1.1f))
-            RenderedCell("398.4", modifier = Modifier.weight(1f))
-            RenderedCell("401.2", modifier = Modifier.weight(1f))
-            RenderedCell("Pass", isItalic = true, textColor = FolioScanTokens.colors.verifiedInk, modifier = Modifier.weight(0.9f))
-        }
-        Row(modifier = Modifier.fillMaxWidth()) {
-            RenderedCell("Al-6061", isBold = true, modifier = Modifier.weight(1.1f))
-            RenderedCell("167.0", modifier = Modifier.weight(1f))
-            RenderedCell("165.8", modifier = Modifier.weight(1f))
-            RenderedCell("Pass", isItalic = true, textColor = FolioScanTokens.colors.verifiedInk, modifier = Modifier.weight(0.9f))
         }
     }
 }
 
-@Composable
-private fun RenderedCell(
-    text: String,
-    modifier: Modifier = Modifier,
-    isHeader: Boolean = false,
-    isBold: Boolean = false,
-    isItalic: Boolean = false,
-    textColor: Color = MaterialTheme.colorScheme.onBackground,
-) {
-    Box(
-        modifier = modifier
-            .border(0.5.dp, FolioScanTokens.colors.hairline)
-            .padding(horizontal = 5.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            style = FolioScanTokens.mono.tokenBar.copy(
-                fontWeight = if (isHeader || isBold) FontWeight.SemiBold else FontWeight.Normal,
-                fontStyle = if (isItalic) FontStyle.Italic else FontStyle.Normal,
-            ),
-            color = textColor,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+private fun parseSimpleMarkdown(input: String): AnnotatedString = buildAnnotatedString {
+    val regex = Regex("""(\*\*\*[^*]+\*\*\*|\*\*[^*]+\*\*|\*[^*]+\*)""")
+    var cursor = 0
+    for (match in regex.findAll(input)) {
+        if (match.range.first > cursor) {
+            append(input.substring(cursor, match.range.first))
+        }
+        val token = match.value
+        when {
+            token.startsWith("***") && token.endsWith("***") -> {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
+                    append(token.substring(3, token.length - 3))
+                }
+            }
+            token.startsWith("**") && token.endsWith("**") -> {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    append(token.substring(2, token.length - 2))
+                }
+            }
+            token.startsWith("*") && token.endsWith("*") -> {
+                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    append(token.substring(1, token.length - 1))
+                }
+            }
+            else -> append(token)
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < input.length) {
+        append(input.substring(cursor))
     }
 }
 
 @Composable
 private fun RawMarkdownPane(
+    filename: String,
     rawMarkdown: String,
     onCopy: () -> Unit,
 ) {
@@ -658,10 +1013,14 @@ private fun RawMarkdownPane(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "thermo_lab_p1.md",
+                text = filename,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            Spacer(modifier = Modifier.width(8.dp))
             ProofPlateOutlineButton(
                 text = "Copy",
                 onClick = onCopy,
@@ -676,7 +1035,7 @@ private fun RawMarkdownPane(
         }
         HairlineDivider()
         Text(
-            text = rawMarkdown,
+            text = rawMarkdown.ifBlank { "No extracted Markdown yet." },
             style = FolioScanTokens.mono.codeBlock,
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier
@@ -714,31 +1073,9 @@ private fun CompareSplitPreview() {
                 onToggleRawLatex = {},
                 onCopyMarkdown = {},
                 onExportClick = {},
-            )
-        }
-    }
-}
-
-@Preview(name = "Compare Rendered — Light", showBackground = true, widthDp = 390, heightDp = 768)
-@Composable
-private fun CompareRenderedPreview() {
-    FolioScanTheme {
-        ProofPlateCanvas(modifier = Modifier.fillMaxSize()) {
-            CompareScreen(
-                doc = FolioScanSampleData.docs.first(),
-                regions = FolioScanSampleData.regions,
-                rawMarkdown = FolioScanSampleData.rawMarkdown,
-                selectedTab = CompareTab.RENDERED,
-                selectedRegionId = 3,
-                eqVerified = true,
-                showRawLatex = true,
-                onBack = {},
-                onSelectTab = {},
-                onSelectRegion = {},
-                onVerifyEqFlag = {},
-                onToggleRawLatex = {},
-                onCopyMarkdown = {},
-                onExportClick = {},
+                onUpdateRegionText = { _, _ -> },
+                onRenameDoc = {},
+                onDeleteDoc = {},
             )
         }
     }

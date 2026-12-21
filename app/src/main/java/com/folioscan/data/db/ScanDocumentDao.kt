@@ -130,6 +130,47 @@ interface ScanDocumentDao {
         verified: Boolean,
     )
 
+    @Query(
+        """
+        UPDATE scan_regions
+        SET raw_text = :rawText
+        WHERE document_id = :documentId AND region_index = :regionIndex
+        """,
+    )
+    suspend fun updateRegionRawText(
+        documentId: String,
+        regionIndex: Int,
+        rawText: String,
+    )
+
+    @Query(
+        """
+        UPDATE scan_documents
+        SET raw_markdown = :rawMarkdown,
+            updated_at_epoch_ms = :updatedAtEpochMs
+        WHERE id = :documentId
+        """,
+    )
+    suspend fun updateDocumentMarkdown(
+        documentId: String,
+        rawMarkdown: String,
+        updatedAtEpochMs: Long,
+    )
+
+    @Query(
+        """
+        UPDATE scan_documents
+        SET title = :title,
+            updated_at_epoch_ms = :updatedAtEpochMs
+        WHERE id = :documentId
+        """,
+    )
+    suspend fun updateDocumentTitle(
+        documentId: String,
+        title: String,
+        updatedAtEpochMs: Long,
+    )
+
     @Query("SELECT COUNT(*) FROM scan_regions WHERE document_id = :documentId AND verified = 0")
     suspend fun countUnverifiedRegions(documentId: String): Int
 

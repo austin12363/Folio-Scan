@@ -1,18 +1,26 @@
 # FolioScan
 
-Offline Android academic document scanner built with Jetpack Compose (Material 3) in the **Proof Plate** visual system. Captures pages with CameraX, dewarps and levels luminance with stroke-weight-preserving Soft Grayscale, runs a 3-tier **PaddleOCR-only** local pipeline, and exports pure-Kotlin `.docx` (native OMML math + merged OOXML tables) and `.md` (HTML tables + LaTeX) completely offline.
+Offline Android academic document scanner built with Jetpack Compose (Material 3) in the **Proof Plate** visual system. Captures pages with CameraX, dewarps and levels luminance with stroke-weight-preserving Soft Grayscale, runs a local **PaddleOCR-only** pipeline, and exports pure-Kotlin `.docx` (native OMML math + merged OOXML tables) and `.md` (HTML tables + LaTeX) completely offline.
 
-## 3-Tier Offline PaddleOCR Pipeline
+## What's new in v1.1.0
 
-Models are downloaded on demand inside the app with resumable HTTP Range transfers and SHA-256 verification:
+- **First-run Setup Wizard:** grants `Camera` permission and downloads **PP-OCRv5 Mobile** (~22.5 MB) in one tap, so the first scan works right away.
+- **Verified official model downloads:** resumable, SHA-256-checked downloads of the official PaddlePaddle ONNX exports on HuggingFace (`PP-OCRv5`, `PP-StructureV3`), with actionable error messages.
+- **Real on-device decoders:** DBNet text detection, CTC recognition, SLANet-Plus table structure and PP-DocLayout layout decoding run through ONNX Runtime Android. No placeholder output.
+- **Dynamic Split Compare & inline editing:** the Compare screen shows your actual scan and OCR regions, and you can edit region text inline. There are no mock sample screens.
+- **In-app updates:** checks GitHub Releases on `austin12363/Folio-Scan`, downloads the signed APK and launches the installer.
 
-| Engine | Token | Runtime | Size | Best For |
-| --- | --- | --- | --- | --- |
-| **PaddleOCR-VL-1.6 (0.9B)** | `PADDLE-VL-1.6` | `llama.cpp` (GGUF `Q4_K_M` + `mmproj`, Vulkan optional) | ~920 MB | Default academic papers: bold/italic emphasis, merged tables, LaTeX equations |
-| **PP-StructureV3** | `PP-STRUCT-V3` | ONNX Runtime Android (`onnxruntime-android:1.20.0`) | ~140 MB | Modular layout (`PP-DocLayout`), HTML tables (`SLANet-Plus`), LaTeX formulas (`PP-FormulaNet`), text (`PP-OCRv5`) |
-| **PP-OCRv5 Mobile** | `PP-OCR-V5` | ONNX Runtime Android (`INT8`) | ~35 MB | Ultra-fast multilingual text OCR (`det` / `cls` / `rec`) |
+## Offline PaddleOCR Pipeline
 
-See `docs/PADDLE_INTEGRATION.md` for `paddle2onnx` conversion, GGUF quantization, on-device storage layout, and exact prompts.
+Models are downloaded on demand inside the app (resumable HTTP Range transfers, SHA-256 verification):
+
+| Engine | Token | Runtime | Best For |
+| --- | --- | --- | --- |
+| **PP-OCRv5 Mobile** (default) | `PP-OCR-V5` | ONNX Runtime Android | Fast multilingual text OCR (det / cls / rec) |
+| **PP-StructureV3** | `PP-STRUCT-V3` | ONNX Runtime Android | Layout (`PP-DocLayout`), HTML tables (`SLANet-Plus`), text (`PP-OCRv5`) |
+| **PaddleOCR-VL-1.6 (0.9B)** | `PADDLE-VL-1.6` | `llama.cpp` (GGUF `Q4_K_M` + `mmproj`) | VLM for academic papers; requires the native `llama.cpp` build to be linked |
+
+See `docs/PADDLE_INTEGRATION.md` for tensor specs, model URLs, and on-device storage layout.
 
 ## Building Locally
 
@@ -24,10 +32,10 @@ Requirements:
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-Release signing is read from environment variables (`FOLIO_KEYSTORE_PATH`, `FOLIO_KEYSTORE_PASSWORD`, `FOLIO_KEY_ALIAS`, `FOLIO_KEY_PASSWORD`) or an untracked `keystore.properties` file. Version overrides accept Gradle properties:
+Release signing is read from environment variables (`FOLIO_KEYSTORE_PATH`, `FOLIO_KEYSTORE_PASSWORD`, `FOLIO_KEY_ALIAS`, `FOLIO_KEY_PASSWORD`) or an untracked `keystore.properties` file. Version defaults are `1.1.0` / `10100` and can be overridden:
 
 ```bash
-./gradlew :app:assembleRelease -PversionName=1.0.0 -PversionCode=10000
+./gradlew :app:assembleRelease -PversionName=1.1.0 -PversionCode=10100
 ```
 
 ## Signed Releases (GitHub Actions)
@@ -40,12 +48,8 @@ Release signing is read from environment variables (`FOLIO_KEYSTORE_PATH`, `FOLI
 4. Uploads `FolioScan-<version>-release.apk` and its checksum as workflow artifacts on every run.
 5. Creates or updates a GitHub Release when pushing a `v*` tag or triggering `workflow_dispatch` with `create_release=true`.
 
-Required repository secrets:
-- `FOLIO_KEYSTORE_BASE64`
-- `FOLIO_KEYSTORE_PASSWORD`
-- `FOLIO_KEY_ALIAS`
-- `FOLIO_KEY_PASSWORD`
+Required repository secrets: `FOLIO_KEYSTORE_BASE64`, `FOLIO_KEYSTORE_PASSWORD`, `FOLIO_KEY_ALIAS`, `FOLIO_KEY_PASSWORD`.
 
 ## In-App Updates
 
-In **Models -> App Updates**, FolioScan checks `austin12363/Folio-Scan` GitHub Releases, compares SemVer tags against `BuildConfig.VERSION_NAME`, downloads the signed `.apk` into app cache, verifies readiness via `FileProvider`, and launches Android's package installer (prompting for unknown-sources permission if needed). For private repositories, an optional GitHub Personal Access Token can be entered in-app and stored locally via DataStore.
+In **Models -> App Updates**, FolioScan checks `austin12363/Folio-Scan` GitHub Releases, compares SemVer tags against `BuildConfig.VERSION_NAME`, downloads the signed `.apk` into app cache, and launches Android's package installer (prompting for unknown-sources permission if needed). For private repositories, an optional GitHub Personal Access Token can be entered in-app and is stored locally via DataStore.

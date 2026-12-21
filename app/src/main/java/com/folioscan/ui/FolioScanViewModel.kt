@@ -21,6 +21,7 @@ import com.folioscan.export.ExportOptions as CoreExportOptions
 import com.folioscan.export.ExportRegion
 import com.folioscan.export.ExportRegionType
 import com.folioscan.export.ExportResult
+import com.folioscan.ocr.LlamaJniBridge
 import com.folioscan.ocr.OcrEngineStatus
 import com.folioscan.ocr.OcrRegionType
 import com.folioscan.ocr.OcrRunOptions
@@ -30,7 +31,6 @@ import com.folioscan.update.UpdateCheckState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -48,14 +48,17 @@ sealed interface FolioScanUiEvent {
 }
 
 data class FolioScanUiState(
+    val prefsLoaded: Boolean = false,
+    val setupCompleted: Boolean = false,
     val currentRoute: FolioScanRoute = FolioScanRoute.LIBRARY,
     val docs: List<ScanDoc> = emptyList(),
-    val activeDocId: String = "thermo",
+    val activeDocId: String? = null,
     val searchQuery: String = "",
     val selectedFilter: String = "All",
-    val models: List<ModelInfo> = FolioScanSampleData.models,
+    val models: List<ModelInfo> = emptyList(),
     val activeModelId: String = EnginePreferencesState.DEFAULT_MODEL_ID,
-    val ramTierGb: Int = 12,
+    val nativeLlamaLinked: Boolean = false,
+    val ramTierGb: Int = 8,
     val ramDetailLabel: String? = null,
     val vulkanLabel: String = "VULKAN 1.3",
     val memoryCautionMessage: String? = null,
@@ -73,11 +76,12 @@ data class FolioScanUiState(
     val processingFraction: Float? = null,
     val processingStageLabel: String? = null,
     val processingOfflineNotice: String? = null,
-    val processingRegions: List<OcrRegion> = FolioScanSampleData.regions,
+    val processingImagePath: String? = null,
+    val processingRegions: List<OcrRegion> = emptyList(),
     val processingElapsedLabel: String? = null,
     val isProcessingActive: Boolean = false,
     val compareTab: CompareTab = CompareTab.SPLIT,
-    val selectedRegionId: Int = 3,
+    val selectedRegionId: Int = 1,
     val showRawLatex: Boolean = false,
     val showExportSheet: Boolean = false,
     val exportFormat: ExportFormat = ExportFormat.DOCX,
@@ -86,17 +90,22 @@ data class FolioScanUiState(
     val exportConfirmation: ExportConfirmation? = null,
 ) {
     val activeModel: ModelInfo
-        get() = models.firstOrNull { it.id == activeModelId } ?: models.first()
+        get() = models.firstOrNull { it.id == activeModelId }
+            ?: models.firstOrNull()
+            ?: FolioScanSampleData.models.first()
 
-    val activeDoc: ScanDoc
-        get() = docs.firstOrNull { it.id == activeDocId }
-            ?: docs.firstOrNull()
-            ?: FolioScanSampleData.docs.first()
+    val starterModel: ModelInfo
+        get() = models.firstOrNull { it.id == ModelCatalog.MODEL_ID_PP_OCR_V5 }
+            ?: models.firstOrNull()
+            ?: FolioScanSampleData.models.first()
+
+    val activeDoc: ScanDoc?
+        get() = docs.firstOrNull { it.id == activeDocId } ?: docs.firstOrNull()
 
     val activeEqVerified: Boolean
         get() {
-            val doc = docs.firstOrNull { it.id == activeDocId } ?: return false
-            return doc.isPass || doc.regions.all { it.verified }
+            val doc = activeDoc ?: return false
+            return doc.isPass || (doc.regions.isNotEmpty() && doc.regions.all { it.verified })
         }
 }
 
@@ -107,6 +116,9 @@ class FolioScanViewModel(
     private val _uiState = MutableStateFlow(
         FolioScanUiState(
             canInstallPackages = container.updateManager.canRequestPackageInstalls(container.applicationContext),
+            nativeLlamaLinked = runCatching {
+                LlamaJniBridge.isLibraryLoaded && LlamaJniBridge.isLlamaCppLinked()
+            }.getOrDefault(false),
         ),
     )
     val uiState: StateFlow<FolioScanUiState> = _uiState.asStateFlow()
@@ -117,7 +129,6 @@ class FolioScanViewModel(
     private var cachedDocsWithRegions: List<ScanDocumentWithRegions> = emptyList()
     private var memorySnapshot: DeviceMemorySnapshot? = null
     private var lastExportResult: ExportResult? = null
-    private var replayJob: Job? = null
     private var ocrJob: Job? = null
     private var updateJob: Job? = null
 
@@ -125,22 +136,18 @@ class FolioScanViewModel(
         refreshMemorySnapshot()
 
         viewModelScope.launch {
-            runCatching { container.scanRepository.seedSamplePlatesIfEmpty() }
-        }
-
-        viewModelScope.launch {
             container.scanRepository.observeDocumentsWithRegions().collect { records ->
                 cachedDocsWithRegions = records
                 val mappedDocs = records.map { it.toUiDoc() }
                 _uiState.update { state ->
                     val nextActiveId = when {
-                        mappedDocs.any { it.id == state.activeDocId } -> state.activeDocId
+                        state.activeDocId != null && mappedDocs.any { it.id == state.activeDocId } -> state.activeDocId
                         mappedDocs.isNotEmpty() -> mappedDocs.first().id
-                        else -> state.activeDocId
+                        else -> null
                     }
                     val active = mappedDocs.firstOrNull { it.id == nextActiveId }
                     val nextSelectedRegionId = when {
-                        active == null || active.regions.isEmpty() -> state.selectedRegionId
+                        active == null || active.regions.isEmpty() -> 1
                         active.regions.any { it.id == state.selectedRegionId } -> state.selectedRegionId
                         else -> active.regions.firstOrNull { !it.verified }?.id ?: active.regions.first().id
                     }
@@ -164,7 +171,15 @@ class FolioScanViewModel(
                     val spec = ModelCatalog.findById(safeModelId)
                     val caution = if (spec != null) memorySnapshot?.cautionMessageFor(spec) else null
                     val vkLabel = buildVulkanLabel(prefs.vulkanEnabled, memorySnapshot)
+                    val nextRoute = if (!state.prefsLoaded && !prefs.setupCompleted) {
+                        FolioScanRoute.SETUP
+                    } else {
+                        state.currentRoute
+                    }
                     state.copy(
+                        prefsLoaded = true,
+                        setupCompleted = prefs.setupCompleted,
+                        currentRoute = nextRoute,
                         activeModelId = safeModelId,
                         vulkanEnabled = prefs.vulkanEnabled,
                         isolatedProcessEnabled = prefs.isolatedProcess,
@@ -208,6 +223,7 @@ class FolioScanViewModel(
                         checksumVerified = prog?.checksumVerified ?: false,
                         bytesDownloaded = prog?.bytesDownloaded ?: 0L,
                         totalBytes = prog?.totalBytes ?: spec.totalBytes,
+                        requiresNativeLlamaCpp = spec.requiresNativeLlamaCpp,
                     )
                 }
                 _uiState.update { it.copy(models = mappedModels) }
@@ -261,10 +277,23 @@ class FolioScanViewModel(
         else -> "CPU FALLBACK"
     }
 
-    fun navigateTo(route: FolioScanRoute) {
-        if (route != FolioScanRoute.PROCESSING) {
-            replayJob?.cancel()
+    fun completeSetup(goToScan: Boolean) {
+        viewModelScope.launch {
+            container.enginePreferences.setSetupCompleted(true)
         }
+        _uiState.update {
+            it.copy(
+                setupCompleted = true,
+                currentRoute = if (goToScan) FolioScanRoute.SCAN else FolioScanRoute.LIBRARY,
+            )
+        }
+    }
+
+    fun openSetupWizard() {
+        _uiState.update { it.copy(currentRoute = FolioScanRoute.SETUP) }
+    }
+
+    fun navigateTo(route: FolioScanRoute) {
         _uiState.update { it.copy(currentRoute = route) }
     }
 
@@ -275,7 +304,11 @@ class FolioScanViewModel(
                 closeExportSheet()
                 true
             }
-            state.currentRoute != FolioScanRoute.LIBRARY -> {
+            state.currentRoute == FolioScanRoute.SETUP && state.setupCompleted -> {
+                navigateTo(FolioScanRoute.MODELS)
+                true
+            }
+            state.currentRoute != FolioScanRoute.LIBRARY && state.currentRoute != FolioScanRoute.SETUP -> {
                 navigateTo(FolioScanRoute.LIBRARY)
                 true
             }
@@ -296,9 +329,9 @@ class FolioScanViewModel(
     }
 
     fun openDoc(docId: String) {
-        val doc = _uiState.value.docs.firstOrNull { it.id == docId }
-        val initialRegion = doc?.regions?.firstOrNull { !it.verified }?.id
-            ?: doc?.regions?.firstOrNull()?.id
+        val doc = _uiState.value.docs.firstOrNull { it.id == docId } ?: return
+        val initialRegion = doc.regions.firstOrNull { !it.verified }?.id
+            ?: doc.regions.firstOrNull()?.id
             ?: 1
         _uiState.update {
             it.copy(
@@ -307,6 +340,32 @@ class FolioScanViewModel(
                 compareTab = CompareTab.SPLIT,
                 currentRoute = FolioScanRoute.COMPARE,
             )
+        }
+    }
+
+    fun renameActiveDocument(newTitle: String) {
+        val doc = _uiState.value.activeDoc ?: return
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            container.scanRepository.renameDocument(doc.id, trimmed)
+            _events.tryEmit(FolioScanUiEvent.ShowMessage("Renamed to $trimmed"))
+        }
+    }
+
+    fun deleteActiveDocument() {
+        val doc = _uiState.value.activeDoc ?: return
+        viewModelScope.launch {
+            container.scanRepository.deleteDocument(doc.id)
+            _uiState.update { it.copy(currentRoute = FolioScanRoute.LIBRARY) }
+            _events.tryEmit(FolioScanUiEvent.ShowMessage("Deleted ${doc.plate}"))
+        }
+    }
+
+    fun deleteDocument(docId: String) {
+        viewModelScope.launch {
+            container.scanRepository.deleteDocument(docId)
+            _events.tryEmit(FolioScanUiEvent.ShowMessage("Scan deleted"))
         }
     }
 
@@ -322,13 +381,13 @@ class FolioScanViewModel(
 
     /**
      * Cycles across all 3 PaddleOCR pipeline tiers:
-     * PaddleOCR-VL-1.6 -> PP-StructureV3 -> PP-OCRv5 Mobile.
+     * PP-OCRv5 Mobile -> PP-StructureV3 -> PaddleOCR-VL-1.6.
      */
     fun swapCameraModel() {
         val nextId = when (_uiState.value.activeModelId) {
-            ModelCatalog.MODEL_ID_PADDLE_VL -> ModelCatalog.MODEL_ID_PP_STRUCTURE_V3
-            ModelCatalog.MODEL_ID_PP_STRUCTURE_V3 -> ModelCatalog.MODEL_ID_PP_OCR_V5
-            else -> ModelCatalog.MODEL_ID_PADDLE_VL
+            ModelCatalog.MODEL_ID_PP_OCR_V5 -> ModelCatalog.MODEL_ID_PP_STRUCTURE_V3
+            ModelCatalog.MODEL_ID_PP_STRUCTURE_V3 -> ModelCatalog.MODEL_ID_PADDLE_VL
+            else -> ModelCatalog.MODEL_ID_PP_OCR_V5
         }
         setActiveModel(nextId)
     }
@@ -350,7 +409,7 @@ class FolioScanViewModel(
     }
 
     fun verifyRegion(regionId: Int) {
-        val doc = _uiState.value.docs.firstOrNull { it.id == _uiState.value.activeDocId } ?: return
+        val doc = _uiState.value.activeDoc ?: return
         val region = doc.regions.firstOrNull { it.id == regionId } ?: return
         viewModelScope.launch {
             container.scanRepository.setRegionVerified(
@@ -359,14 +418,29 @@ class FolioScanViewModel(
                 verified = true,
             )
             _events.tryEmit(
-                FolioScanUiEvent.ShowMessage("${region.label} verified — plate updated"),
+                FolioScanUiEvent.ShowMessage("${region.label} verified"),
             )
         }
     }
 
+    fun updateRegionText(regionIndex: Int, newRawText: String) {
+        val doc = _uiState.value.activeDoc ?: return
+        viewModelScope.launch {
+            container.scanRepository.updateRegionText(
+                documentId = doc.id,
+                regionIndex = regionIndex,
+                newRawText = newRawText,
+            )
+            _events.tryEmit(FolioScanUiEvent.ShowMessage("Region text saved offline"))
+        }
+    }
+
+    /**
+     * Runs the real preprocessing + PaddleOCR pipeline on a captured or imported bitmap.
+     * Uses `ocrResult.suggestedTitle` for the saved plate title and never fabricates mock text.
+     */
     fun captureOrImportBitmap(bitmap: Bitmap, sourceLabel: String = "Scanned Plate") {
         ocrJob?.cancel()
-        replayJob?.cancel()
 
         val state = _uiState.value
         val docId = "scan_${System.currentTimeMillis()}"
@@ -379,13 +453,14 @@ class FolioScanViewModel(
                 processingFraction = 0.05f,
                 processingStageLabel = "STAGE 0 · PREPARING IMAGE",
                 processingOfflineNotice = null,
+                processingImagePath = null,
                 processingElapsedLabel = null,
                 processingRegions = emptyList(),
             )
         }
 
         ocrJob = viewModelScope.launch {
-            val plateLabel = runCatching { container.scanRepository.nextPlateLabel() }.getOrDefault("PL. 04")
+            val plateLabel = runCatching { container.scanRepository.nextPlateLabel() }.getOrDefault("PL. 01")
             val sourcePath = runCatching {
                 container.scanRepository.saveBitmap(
                     documentId = docId,
@@ -393,6 +468,8 @@ class FolioScanViewModel(
                     bitmap = bitmap,
                 )
             }.getOrNull()
+
+            _uiState.update { it.copy(processingImagePath = sourcePath) }
 
             val options = OcrRunOptions(
                 documentId = docId,
@@ -483,18 +560,22 @@ class FolioScanViewModel(
                 if (eqCount > 0) add("$eqCount EQ")
                 add(if (ocrResult.usedNativeInference) "MD" else "DRAFT")
             }
+            val title = ocrResult.suggestedTitle
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: "$sourceLabel · $plateLabel"
 
             val docEntity = ScanDocumentEntity(
                 id = docId,
                 plateLabel = plateLabel,
-                title = "$sourceLabel · $plateLabel",
+                title = title,
                 pageCount = 1,
                 metaSummary = metaParts.joinToString(" · "),
                 categoriesCsv = ScanDocumentEntity.encodeCategories(categories),
                 thumbKind = thumbKind,
                 isVerifiedPass = isPass,
                 sourceImagePath = sourcePath,
-                processedImagePath = ocrResult.processedImagePath,
+                processedImagePath = ocrResult.processedImagePath ?: sourcePath,
                 modelToken = ocrResult.modelToken,
                 dpi = ocrResult.dpi,
                 rawMarkdown = ocrResult.rawMarkdown,
@@ -515,9 +596,10 @@ class FolioScanViewModel(
                     processingStageLabel = if (ocrResult.usedNativeInference) {
                         "EXTRACTION COMPLETE"
                     } else {
-                        "STAGE 1 COMPLETE · WEIGHTS PENDING"
+                        "MODEL NOT READY · LAYOUT SAVED"
                     },
                     processingOfflineNotice = notice,
+                    processingImagePath = ocrResult.processedImagePath ?: sourcePath,
                     processingElapsedLabel = "${ocrResult.elapsedMs} ms",
                     processingRegions = uiRegions,
                 )
@@ -527,52 +609,10 @@ class FolioScanViewModel(
                     if (ocrResult.usedNativeInference) {
                         "$plateLabel extracted with ${ocrResult.modelToken}"
                     } else {
-                        "$plateLabel layout saved offline (${ocrResult.regions.size} blocks)"
+                        "$plateLabel saved — download model in Models"
                     },
                 ),
             )
-        }
-    }
-
-    fun replayProcessing(reducedMotion: Boolean = false) {
-        replayJob?.cancel()
-        val regions = _uiState.value.processingRegions.ifEmpty {
-            _uiState.value.activeDoc.regions.ifEmpty { FolioScanSampleData.regions }
-        }
-        if (reducedMotion) {
-            _uiState.update {
-                it.copy(
-                    processingRegions = regions,
-                    processingStep = 5,
-                    processingFraction = 1f,
-                    processingStageLabel = "EXTRACTION COMPLETE",
-                )
-            }
-            return
-        }
-        replayJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    processingRegions = regions,
-                    processingStep = 0,
-                    processingFraction = 0.08f,
-                    processingStageLabel = "STAGE 1 · LAYOUT DETECTION",
-                )
-            }
-            for (step in 1..5) {
-                delay(620L)
-                _uiState.update {
-                    it.copy(
-                        processingStep = step,
-                        processingFraction = (step * 0.2f).coerceIn(0f, 1f),
-                        processingStageLabel = if (step < 5) {
-                            "STAGE 2 · NATIVE-RES OCR ($step/${regions.size.coerceAtLeast(1)})"
-                        } else {
-                            "EXTRACTION COMPLETE"
-                        },
-                    )
-                }
-            }
         }
     }
 
@@ -581,7 +621,7 @@ class FolioScanViewModel(
         val installed = container.modelDownloadManager.isModelInstalled(modelId)
         viewModelScope.launch {
             container.enginePreferences.setActiveModelId(modelId)
-            val suffix = if (installed) "set active" else "selected (download weights to infer)"
+            val suffix = if (installed) "set active" else "selected (download weights to run OCR)"
             _events.tryEmit(FolioScanUiEvent.ShowMessage("${spec.token} $suffix"))
         }
     }
@@ -591,6 +631,12 @@ class FolioScanViewModel(
         viewModelScope.launch {
             val result = container.modelDownloadManager.downloadModel(modelId)
             result.onSuccess {
+                // Auto-select the starter engine once installed
+                if (modelId == ModelCatalog.MODEL_ID_PP_OCR_V5 ||
+                    !container.modelDownloadManager.isModelInstalled(_uiState.value.activeModelId)
+                ) {
+                    container.enginePreferences.setActiveModelId(modelId)
+                }
                 _events.tryEmit(FolioScanUiEvent.ShowMessage("${spec.token} installed locally"))
             }.onFailure { error ->
                 if (error !is CancellationException) {
@@ -608,6 +654,16 @@ class FolioScanViewModel(
         container.modelDownloadManager.pause(modelId)
         val token = ModelCatalog.findById(modelId)?.token ?: modelId
         _events.tryEmit(FolioScanUiEvent.ShowMessage("$token download paused (resumable)"))
+    }
+
+    fun deleteModel(modelId: String) {
+        val token = ModelCatalog.findById(modelId)?.token ?: modelId
+        viewModelScope.launch(Dispatchers.IO) {
+            val deleted = container.modelDownloadManager.deleteModel(modelId)
+            if (deleted) {
+                _events.tryEmit(FolioScanUiEvent.ShowMessage("Deleted $token weights"))
+            }
+        }
     }
 
     fun toggleVulkan() {
@@ -716,6 +772,10 @@ class FolioScanViewModel(
     /* ─── Export ─── */
 
     fun openExportSheet(format: ExportFormat) {
+        if (_uiState.value.activeDoc == null) {
+            _events.tryEmit(FolioScanUiEvent.ShowMessage("Scan or import a page before exporting"))
+            return
+        }
         lastExportResult = null
         _uiState.update {
             it.copy(
@@ -743,12 +803,9 @@ class FolioScanViewModel(
         val state = _uiState.value
         if (state.isExporting) return
 
-        val record = cachedDocsWithRegions.firstOrNull { it.document.id == state.activeDocId }
-        val exportDoc = if (record != null) {
-            record.toExportDocument()
-        } else {
-            state.activeDoc.toFallbackExportDocument(state.activeModel.token)
-        }
+        val docId = state.activeDoc?.id ?: return
+        val record = cachedDocsWithRegions.firstOrNull { it.document.id == docId } ?: return
+        val exportDoc = record.toExportDocument()
 
         val coreOptions = CoreExportOptions(
             format = when (state.exportFormat) {
@@ -850,8 +907,10 @@ private fun ScanRegionEntity.toUiRegion(): OcrRegion {
         code = code,
         label = label,
         role = role,
+        xFraction = normLeft.coerceIn(0f, 0.96f),
         yFraction = normTop.coerceIn(0f, 0.96f),
-        hFraction = heightFraction.coerceIn(0.05f, 0.9f),
+        wFraction = widthFraction.coerceIn(0.04f, 1f),
+        hFraction = heightFraction.coerceIn(0.04f, 1f),
         rawPreview = rawText,
         verified = verified,
     )
@@ -890,15 +949,3 @@ private fun ScanDocumentWithRegions.toExportDocument(): ExportDocument {
         regions = exportRegions,
     )
 }
-
-private fun ScanDoc.toFallbackExportDocument(modelToken: String): ExportDocument = ExportDocument(
-    id = id,
-    title = title,
-    plateLabel = plate,
-    pageCount = pages,
-    modelToken = modelToken,
-    regions = listOf(
-        ExportRegion(index = 0, type = ExportRegionType.HEADING, content = title, headingLevel = 1),
-        ExportRegion(index = 1, type = ExportRegionType.PARAGRAPH, content = rawMarkdown),
-    ),
-)

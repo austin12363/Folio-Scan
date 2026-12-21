@@ -69,8 +69,11 @@ fun ModelsScreen(
     memoryCautionMessage: String? = null,
     vulkanLabel: String? = null,
     ramDetailLabel: String? = null,
+    nativeLlamaLinked: Boolean = false,
     onCancelDownload: (String) -> Unit = {},
-    appVersionName: String = "1.0.0",
+    onDeleteModel: ((String) -> Unit)? = null,
+    onOpenSetup: (() -> Unit)? = null,
+    appVersionName: String = "1.1.0",
     updateState: UpdateCheckState = UpdateCheckState.Idle,
     canInstallPackages: Boolean = true,
     githubToken: String = "",
@@ -82,7 +85,7 @@ fun ModelsScreen(
 ) {
     val showRamCaution = memoryCautionMessage != null || (ramTierGb <= 6 && activeModelId == "paddle_ocr_vl")
     val cautionText = memoryCautionMessage
-        ?: "PaddleOCR-VL-1.6 needs ~1.3 GB peak RAM. On lower-RAM phones keep Isolated :ocr enabled or switch to PP-StructureV3 / PP-OCRv5 Mobile."
+        ?: "PaddleOCR-VL-1.6 needs ~1.3 GB peak RAM. On lower-RAM phones use PP-StructureV3 (160 MB) or PP-OCRv5 Mobile (22.5 MB)."
     val resolvedVulkan = vulkanLabel ?: if (vulkanEnabled) "VULKAN 1.3" else "CPU ONLY"
     val resolvedRamToken = if (ramDetailLabel.isNullOrBlank()) "$ramTierGb GB RAM" else "$ramTierGb GB · $ramDetailLabel"
 
@@ -135,15 +138,31 @@ fun ModelsScreen(
                 }
             }
 
+            if (onOpenSetup != null) {
+                item(key = "setup_wizard_link") {
+                    Column(modifier = Modifier.padding(top = 12.dp)) {
+                        ProofPlateOutlineButton(
+                            text = "Open First-Run Setup Wizard",
+                            onClick = onOpenSetup,
+                            borderColor = FolioScanTokens.colors.hairline,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+            }
+
             items(items = models, key = { it.id }) { model ->
                 val isActive = model.id == activeModelId
                 ModelRow(
                     model = model,
                     isActive = isActive,
                     ramTierGb = ramTierGb,
+                    nativeLlamaLinked = nativeLlamaLinked,
                     onSetActive = { onSetActiveModel(model.id) },
                     onDownload = { onDownloadModel(model.id) },
                     onCancelDownload = { onCancelDownload(model.id) },
+                    onDelete = onDeleteModel?.let { fn -> { fn(model.id) } },
                 )
                 HairlineDivider()
             }
@@ -218,10 +237,14 @@ private fun ModelRow(
     model: ModelInfo,
     isActive: Boolean,
     ramTierGb: Int,
+    nativeLlamaLinked: Boolean,
     onSetActive: () -> Unit,
     onDownload: () -> Unit,
     onCancelDownload: () -> Unit = {},
+    onDelete: (() -> Unit)? = null,
 ) {
+    val needsNativeBuild = model.requiresNativeLlamaCpp && !nativeLlamaLinked
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -248,6 +271,9 @@ private fun ModelRow(
             if (isActive) {
                 Spacer(modifier = Modifier.width(8.dp))
                 ProofSealBadge(label = "ACTIVE", tone = SealBadgeTone.SEAL)
+            } else if (needsNativeBuild) {
+                Spacer(modifier = Modifier.width(8.dp))
+                ProofSealBadge(label = "LLAMA.CPP", tone = SealBadgeTone.CAUTION)
             }
         }
 
@@ -258,9 +284,18 @@ private fun ModelRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        if (needsNativeBuild) {
+            Spacer(modifier = Modifier.height(8.dp))
+            ProofCautionBanner(
+                message = "Optional VLM: requires a native llama.cpp APK build. Use PP-OCRv5 Mobile or PP-StructureV3 for instant ONNX OCR.",
+            )
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
         when {
             model.downloading -> {
+                val dlMb = "%.1f".format(model.bytesDownloaded / (1024.0 * 1024.0))
+                val totMb = "%.1f".format(model.totalBytes.coerceAtLeast(1L) / (1024.0 * 1024.0))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -271,7 +306,7 @@ private fun ModelRow(
                         text = if (model.downloadStatus == "VERIFYING") {
                             "VERIFYING SHA-256..."
                         } else {
-                            "DOWNLOADING WEIGHTS..."
+                            "DOWNLOADING · $dlMb / $totMb MB"
                         },
                         style = FolioScanTokens.mono.tokenBar,
                         color = MaterialTheme.colorScheme.onBackground,
@@ -292,11 +327,7 @@ private fun ModelRow(
             }
             model.installed -> {
                 val speed = if (ramTierGb >= 12) model.speed12Gb else model.speed8Gb
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = if (model.checksumVerified) {
                             "SHA-256 VERIFIED · $speed"
@@ -307,14 +338,27 @@ private fun ModelRow(
                         color = FolioScanTokens.colors.verifiedInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
-                    if (!isActive) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        ProofPlatePrimaryButton(
-                            text = "Set Active",
-                            onClick = onSetActive,
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!isActive) {
+                            ProofPlatePrimaryButton(
+                                text = "Set Active",
+                                onClick = onSetActive,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (onDelete != null) {
+                            ProofPlateOutlineButton(
+                                text = "Delete",
+                                onClick = onDelete,
+                                borderColor = FolioScanTokens.colors.hairline,
+                                contentColor = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(if (isActive) 1f else 0.7f),
+                            )
+                        }
                     }
                 }
             }
@@ -339,7 +383,7 @@ private fun ModelRow(
                         onClick = onDownload,
                         modifier = Modifier.weight(1f),
                     )
-                    if (!isActive) {
+                    if (!isActive && !needsNativeBuild) {
                         ProofPlatePrimaryButton(
                             text = "Select",
                             onClick = onSetActive,
@@ -515,7 +559,6 @@ private fun AppUpdatesSection(
             }
         }
 
-        // Optional GitHub token input for private repositories
         Spacer(modifier = Modifier.height(14.dp))
         HairlineDivider()
         Row(
@@ -627,23 +670,23 @@ private fun ModelsScreenPreview() {
         ProofPlateCanvas(modifier = Modifier.fillMaxSize()) {
             ModelsScreen(
                 models = FolioScanSampleData.models,
-                activeModelId = "paddle_ocr_vl",
+                activeModelId = "pp_ocr_v5",
                 ramTierGb = 8,
                 vulkanEnabled = true,
                 isolatedProcessEnabled = true,
                 maxCropResPx = 1600,
-                appVersionName = "1.0.0",
+                appVersionName = "1.1.0",
                 updateState = UpdateCheckState.UpdateAvailable(
                     release = AppReleaseInfo(
-                        tagName = "v1.1.0",
-                        versionName = "1.1.0",
-                        title = "FolioScan v1.1.0",
-                        releaseNotes = "Adds PP-StructureV3 table tuning and faster Vulkan initialization.",
-                        publishedAt = "2026-12-20T00:00:00Z",
+                        tagName = "v1.2.0",
+                        versionName = "1.2.0",
+                        title = "FolioScan v1.2.0",
+                        releaseNotes = "Faster DBNet box extraction and improved table cell mapping.",
+                        publishedAt = "2026-12-21T00:00:00Z",
                         htmlUrl = "",
-                        apkAssetName = "FolioScan-1.1.0-release.apk",
+                        apkAssetName = "FolioScan-1.2.0-release.apk",
                         apkDownloadUrl = "",
-                        apkSizeBytes = 28_500_000L,
+                        apkSizeBytes = 54_000_000L,
                     ),
                 ),
                 onSetActiveModel = {},

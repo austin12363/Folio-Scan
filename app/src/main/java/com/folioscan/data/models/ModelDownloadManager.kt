@@ -16,7 +16,9 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -51,7 +53,7 @@ data class ModelDownloadProgress(
 
 /**
  * Map of installed on-device files for a PaddleOCR model tier.
- * Works uniformly for both `llama.cpp` GGUF pairs and multi-file ONNX bundles.
+ * Works uniformly for both ONNX + YAML bundles and `llama.cpp` GGUF pairs.
  */
 data class InstalledModelFiles(
     val modelId: String,
@@ -76,8 +78,14 @@ class ChecksumMismatchException(
 ) : IOException("SHA-256 mismatch for $fileName (expected $expected, got $actual)")
 
 /**
- * Resumable on-demand downloader for FolioScan's offline PaddleOCR model artifacts
- * (GGUF + mmproj for `PaddleOCR-VL-1.6`, ONNX bundles for `PP-StructureV3` and `PP-OCRv5 Mobile`).
+ * Hardened resumable on-demand downloader for FolioScan's offline PaddleOCR model artifacts.
+ *
+ * Features:
+ * - HTTP `Range` resume with streaming SHA-256 verification across partial and new bytes
+ * - Up to 10 cross-host redirects (required for HuggingFace xet-bridge CDN chains)
+ * - Immediate first-chunk progress emission for snappy UI feedback
+ * - Local reuse of shared artifacts across tiers (`pp_structure_v3` reuses `pp_ocr_v5` files)
+ * - Actionable error messages for offline/timeout/HTTP failures
  */
 class ModelDownloadManager(
     context: Context,
@@ -104,10 +112,18 @@ class ModelDownloadManager(
         val resolved = linkedMapOf<String, File>()
         for (artifact in spec.artifacts) {
             val file = File(dir, artifact.fileName)
-            if (!file.isFile || file.length() <= 0L) {
+            if (file.isFile && file.length() > 0L) {
+                resolved[artifact.fileName] = file
+                continue
+            }
+            // Fall back to shared sibling file if already downloaded under another tier.
+            val sharedFrom = artifact.sharedFromModelId
+            val sharedFile = if (sharedFrom != null) findArtifactFile(sharedFrom, artifact.fileName) else null
+            if (sharedFile != null) {
+                resolved[artifact.fileName] = sharedFile
+            } else {
                 return null
             }
-            resolved[artifact.fileName] = file
         }
         return InstalledModelFiles(modelId = modelId, files = resolved)
     }
@@ -142,8 +158,10 @@ class ModelDownloadManager(
                         val dir = modelDir(spec.id)
                         val finalFile = File(dir, artifact.fileName)
                         val partFile = File(dir, "${artifact.fileName}.part")
+                        val sharedFile = artifact.sharedFromModelId?.let { findArtifactFile(it, artifact.fileName) }
                         when {
                             finalFile.isFile -> finalFile.length()
+                            sharedFile != null -> sharedFile.length()
                             partFile.isFile -> partFile.length()
                             else -> 0L
                         }
@@ -185,7 +203,7 @@ class ModelDownloadManager(
 
     /**
      * Downloads and SHA-256 hashes all artifacts for [modelId], resuming any existing `.part`
-     * files via HTTP `Range` requests. Safe to call from a ViewModel or WorkManager coroutine.
+     * files via HTTP `Range` requests and reusing shared artifacts from sibling model folders.
      */
     suspend fun downloadModel(
         modelId: String,
@@ -214,8 +232,10 @@ class ModelDownloadManager(
         val alreadyOnDisk = spec.artifacts.sumOf { artifact ->
             val finalFile = File(dir, artifact.fileName)
             val partFile = File(dir, "${artifact.fileName}.part")
+            val sharedFile = artifact.sharedFromModelId?.let { findArtifactFile(it, artifact.fileName) }
             when {
                 finalFile.isFile -> finalFile.length()
+                sharedFile != null -> sharedFile.length()
                 partFile.isFile -> partFile.length()
                 else -> 0L
             }
@@ -252,8 +272,8 @@ class ModelDownloadManager(
             coroutineScope {
                 activeJobs[modelId] = coroutineContext[Job]!!
                 for (artifact in spec.artifacts) {
-                    val targetUrl = urlOverrides[artifact.fileName] ?: artifact.url
                     val finalFile = File(dir, artifact.fileName)
+                    // 1. Reuse already-downloaded file in this model dir.
                     if (finalFile.isFile && finalFile.length() > 0L) {
                         val existingDigest = computeFileSha256(finalFile)
                         if (artifact.expectedSha256.isNullOrBlank() ||
@@ -268,6 +288,29 @@ class ModelDownloadManager(
                         }
                     }
 
+                    // 2. Copy shared artifact from sibling model directory if already present (saves re-download).
+                    val sharedFrom = artifact.sharedFromModelId
+                    val sharedFile = if (sharedFrom != null) findArtifactFile(sharedFrom, artifact.fileName) else null
+                    if (sharedFile != null) {
+                        sharedFile.copyTo(finalFile, overwrite = true)
+                        val sharedDigest = computeFileSha256(finalFile)
+                        digests[artifact.fileName] = sharedDigest
+                        if (artifact.expectedSha256.isNullOrBlank()) allPinnedVerified = false
+                        completedBytes += finalFile.length()
+                        emitState(
+                            ModelDownloadProgress(
+                                modelId = modelId,
+                                status = DownloadStatus.DOWNLOADING,
+                                bytesDownloaded = completedBytes,
+                                totalBytes = spec.totalBytes,
+                                currentFile = "${artifact.fileName} (reused)",
+                            ),
+                        )
+                        continue
+                    }
+
+                    // 3. Download resumable from HuggingFace CDN.
+                    val targetUrl = urlOverrides[artifact.fileName] ?: artifact.url
                     val result = downloadArtifactResumable(
                         modelId = modelId,
                         artifact = artifact,
@@ -319,13 +362,20 @@ class ModelDownloadManager(
                     status = status,
                     bytesDownloaded = currentBytes,
                     totalBytes = spec.totalBytes,
-                    errorMessage = if (status == DownloadStatus.PAUSED) null else error.message,
+                    errorMessage = if (status == DownloadStatus.PAUSED) null else formatDownloadError(error),
                 ),
             )
             Result.failure(error)
         } finally {
             activeJobs.remove(modelId)
         }
+    }
+
+    private fun formatDownloadError(error: Exception): String = when (error) {
+        is UnknownHostException -> "No internet connection"
+        is SocketTimeoutException -> "Connection timed out — tap Download to resume"
+        is ChecksumMismatchException -> error.message ?: "Checksum verification failed"
+        else -> error.message ?: "Download failed"
     }
 
     private data class ArtifactDownloadResult(
@@ -371,7 +421,10 @@ class ModelDownloadManager(
                     }
                     throw IOException("HTTP 416 Range Not Satisfiable for ${artifact.fileName}")
                 }
-                else -> throw IOException("HTTP $responseCode while downloading ${artifact.fileName}")
+                HttpURLConnection.HTTP_NOT_FOUND ->
+                    throw IOException("HTTP 404 — ${artifact.fileName} not found on HuggingFace")
+                else ->
+                    throw IOException("HTTP $responseCode while downloading ${artifact.fileName}")
             }
 
             val digest = MessageDigest.getInstance("SHA-256")
@@ -388,7 +441,7 @@ class ModelDownloadManager(
             val effectiveTotal = maxOf(totalExpectedBytes, bytesBeforeArtifact + artifactTotal)
 
             var bytesForArtifact = existingBytes
-            var lastEmitMs = 0L
+            var lastEmitMs = -PROGRESS_THROTTLE_MS
 
             BufferedInputStream(connection.inputStream, BUFFER_SIZE).use { input ->
                 FileOutputStream(partFile, resumeAccepted).use { output ->
@@ -492,7 +545,7 @@ class ModelDownloadManager(
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = false
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "FolioScan-Android/1.0")
+                setRequestProperty("User-Agent", "FolioScan-Android/1.1")
                 if (rangeStartBytes > 0L) {
                     setRequestProperty("Range", "bytes=$rangeStartBytes-")
                 }
@@ -554,9 +607,9 @@ class ModelDownloadManager(
         private const val BUFFER_SIZE = 32 * 1024
         private const val CONNECT_TIMEOUT_MS = 20_000
         private const val READ_TIMEOUT_MS = 30_000
-        private const val MAX_REDIRECTS = 6
+        private const val MAX_REDIRECTS = 10
         private const val PROGRESS_THROTTLE_MS = 120L
-        private const val MIN_FREE_SPACE_BUFFER_BYTES = 100L * 1024L * 1024L
+        private const val MIN_FREE_SPACE_BUFFER_BYTES = 32L * 1024L * 1024L
         private const val HTTP_TEMP_REDIRECT = 307
         private const val HTTP_PERM_REDIRECT = 308
         private const val HTTP_RANGE_NOT_SATISFIABLE = 416

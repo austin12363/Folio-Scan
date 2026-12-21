@@ -41,9 +41,10 @@ data class EnginePreferencesState(
     val softGrayscaleDefault: Boolean = true,
     val darkThemeMode: DarkThemeMode = DarkThemeMode.SYSTEM,
     val githubToken: String = "",
+    val setupCompleted: Boolean = false,
 ) {
     companion object {
-        const val DEFAULT_MODEL_ID = "paddle_ocr_vl"
+        const val DEFAULT_MODEL_ID = "pp_ocr_v5"
         const val DEFAULT_MAX_CROP_RESOLUTION = 1600
         const val HIGH_MAX_CROP_RESOLUTION = 2048
 
@@ -65,6 +66,7 @@ class EnginePreferences(private val context: Context) {
         val SOFT_GRAYSCALE_DEFAULT = booleanPreferencesKey("soft_grayscale_default")
         val DARK_THEME_MODE = stringPreferencesKey("dark_theme_mode")
         val GITHUB_TOKEN = stringPreferencesKey("github_token")
+        val SETUP_COMPLETED = booleanPreferencesKey("setup_completed")
     }
 
     val preferences: Flow<EnginePreferencesState> = context.enginePrefsDataStore.data
@@ -86,6 +88,7 @@ class EnginePreferences(private val context: Context) {
                 softGrayscaleDefault = prefs[Keys.SOFT_GRAYSCALE_DEFAULT] ?: true,
                 darkThemeMode = DarkThemeMode.fromStorageValue(prefs[Keys.DARK_THEME_MODE]),
                 githubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
+                setupCompleted = prefs[Keys.SETUP_COMPLETED] ?: false,
             )
         }
 
@@ -129,6 +132,12 @@ class EnginePreferences(private val context: Context) {
     suspend fun setGithubToken(token: String) {
         context.enginePrefsDataStore.edit { prefs ->
             prefs[Keys.GITHUB_TOKEN] = token.trim()
+        }
+    }
+
+    suspend fun setSetupCompleted(completed: Boolean) {
+        context.enginePrefsDataStore.edit { prefs ->
+            prefs[Keys.SETUP_COMPLETED] = completed
         }
     }
 
