@@ -119,6 +119,8 @@ data class ProofPlateExtendedColors(
     val cautionContainer: Color,
     val viewfinderBg: Color,
     val viewfinderInk: Color,
+    val viewfinderQuadActive: Color,
+    val viewfinderQuadLocked: Color,
 )
 
 val LightProofPlateExtended = ProofPlateExtendedColors(
@@ -134,6 +136,8 @@ val LightProofPlateExtended = ProofPlateExtendedColors(
     cautionContainer = CautionBgLight,
     viewfinderBg = PlateInk,
     viewfinderInk = UncoatedGround,
+    viewfinderQuadActive = Color(0xFFF2A922),
+    viewfinderQuadLocked = Color(0xFFFFC947),
 )
 
 val DarkProofPlateExtended = ProofPlateExtendedColors(
@@ -149,4 +153,6 @@ val DarkProofPlateExtended = ProofPlateExtendedColors(
     cautionContainer = CautionBgDark,
     viewfinderBg = Color(0xFF0D0E10),
     viewfinderInk = DarkInk,
+    viewfinderQuadActive = Color(0xFFF2A922),
+    viewfinderQuadLocked = Color(0xFFFFC947),
 )

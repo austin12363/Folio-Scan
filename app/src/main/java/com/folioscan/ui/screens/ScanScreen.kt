@@ -3,11 +3,14 @@ package com.folioscan.ui.screens
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import android.graphics.ImageFormat
+import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.YuvImage
+import android.os.SystemClock
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -33,6 +36,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -50,6 +55,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -68,7 +75,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import java.io.ByteArrayOutputStream
+import com.folioscan.imaging.NormPoint
+import com.folioscan.imaging.QuadGeometry
+import com.folioscan.imaging.QuadPoints
+import com.folioscan.imaging.QuadSmoother
+import com.folioscan.imaging.SmoothedQuadState
 import com.folioscan.ui.CaptureMode
 import com.folioscan.ui.FolioScanSampleData
 import com.folioscan.ui.ModelInfo
@@ -82,6 +93,17 @@ import com.folioscan.ui.components.ProofPlateIconButton
 import com.folioscan.ui.theme.FolioScanTheme
 import com.folioscan.ui.theme.FolioScanTokens
 import com.folioscan.ui.theme.SealShape
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+private data class LiveQuadOverlay(
+    val state: SmoothedQuadState,
+    val srcWidth: Int,
+    val srcHeight: Int,
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -100,25 +122,42 @@ fun ScanScreen(
     cameraModeEnabled: Boolean = false,
     onRequestCameraPermission: () -> Unit = {},
     onImportImage: () -> Unit = {},
-    onBitmapCaptured: ((Bitmap) -> Unit)? = null,
+    onBitmapCaptured: ((Bitmap, QuadPoints?) -> Unit)? = null,
     onOpenModels: (() -> Unit)? = null,
 ) {
     val isInspection = LocalInspectionMode.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+
     var cameraBindFailed by remember { mutableStateOf(false) }
     var isCapturing by remember { mutableStateOf(false) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var hasFlash by remember { mutableStateOf(false) }
+    var torchEnabled by remember { mutableStateOf(false) }
+    var minZoom by remember { mutableFloatStateOf(1f) }
+    var maxZoom by remember { mutableFloatStateOf(1f) }
+    var currentZoom by remember { mutableFloatStateOf(1f) }
+    var liveQuad by remember { mutableStateOf<LiveQuadOverlay?>(null) }
+
     val imageCapture = remember {
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .build()
     }
+    val quadSmoother = remember { QuadSmoother() }
+    val lastAnalysisMs = remember { AtomicLong(0L) }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
     val useLiveCamera = cameraModeEnabled && hasCameraPermission && !isInspection && !cameraBindFailed
 
     val vfBg = FolioScanTokens.colors.viewfinderBg
     val vfInk = FolioScanTokens.colors.viewfinderInk
-    val vfRule = vfInk.copy(alpha = 0.24f)
-    val quadStroke = FolioScanTokens.colors.sealContainer
+    val vfRule = vfInk.copy(alpha = 0.28f)
+    val quadActiveColor = FolioScanTokens.colors.viewfinderQuadActive
+    val quadLockedColor = FolioScanTokens.colors.viewfinderQuadLocked
+    val quadExteriorDim = MaterialTheme.colorScheme.scrim.copy(alpha = 0.36f)
+    val sealStroke = FolioScanTokens.colors.sealContainer
     val pagePaper = if (softGrayscale) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
@@ -128,16 +167,44 @@ fun ScanScreen(
     val pageMuted = MaterialTheme.colorScheme.onSurfaceVariant
     val pageSurface = MaterialTheme.colorScheme.surfaceContainerLowest
 
-    // Stroke-safety status strip uses paired semantic container + ink for >=7:1 contrast on viewfinder
-    val (statusBg, statusColor) = if (softGrayscale) {
-        FolioScanTokens.colors.verifiedContainer to FolioScanTokens.colors.verifiedInk
-    } else {
-        FolioScanTokens.colors.cautionContainer to FolioScanTokens.colors.cautionInk
+    val isQuadLocked = useLiveCamera && (liveQuad?.state?.isLocked == true)
+    val isStableLock = useLiveCamera && (liveQuad?.state?.isStableLock == true)
+
+    val (statusBg, statusColor, statusText) = when {
+        useLiveCamera && isQuadLocked && softGrayscale -> Triple(
+            FolioScanTokens.colors.verifiedContainer,
+            FolioScanTokens.colors.verifiedInk,
+            "300 DPI · RECTANGLE LOCKED · STROKE SAFE",
+        )
+        useLiveCamera && isQuadLocked -> Triple(
+            FolioScanTokens.colors.cautionContainer,
+            FolioScanTokens.colors.cautionInk,
+            "RECTANGLE LOCKED · COLOR MODE",
+        )
+        useLiveCamera -> Triple(
+            vfBg,
+            vfInk,
+            "ALIGN PAGE · SEARCHING FOR EDGES",
+        )
+        softGrayscale -> Triple(
+            FolioScanTokens.colors.verifiedContainer,
+            FolioScanTokens.colors.verifiedInk,
+            "300 DPI · QUAD LOCKED · STROKE SAFE",
+        )
+        else -> Triple(
+            FolioScanTokens.colors.cautionContainer,
+            FolioScanTokens.colors.cautionInk,
+            "COLOR MODE · VERIFY BOLD WEIGHT",
+        )
     }
-    val statusText = if (softGrayscale) {
-        "300 DPI · QUAD LOCKED · STROKE SAFE"
-    } else {
-        "COLOR MODE · VERIFY BOLD WEIGHT"
+
+    val zoomOptions = remember(minZoom, maxZoom) {
+        buildList {
+            if (minZoom <= 0.65f) add(0.6f)
+            add(1f)
+            if (maxZoom >= 2f) add(2f)
+            if (maxZoom >= 3.5f) add(3.5f)
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -148,10 +215,10 @@ fun ScanScreen(
                 .fillMaxWidth()
                 .background(vfBg)
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Engine switcher & Soft Grayscale toggle
+            // Top bar: Engine switcher, Soft Grayscale toggle, and Flash/Torch button
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -163,22 +230,43 @@ fun ScanScreen(
                     contentColor = vfInk,
                     onClick = onSwapModel,
                 )
-                ViewfinderToggleChip(
-                    label = if (softGrayscale) "Soft Grayscale" else "Original Color",
-                    borderColor = if (softGrayscale) quadStroke else vfRule,
-                    contentColor = vfInk,
-                    onClick = onToggleGrayscale,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ViewfinderToggleChip(
+                        label = if (softGrayscale) "Soft Gray" else "Color",
+                        borderColor = if (softGrayscale) sealStroke else vfRule,
+                        contentColor = vfInk,
+                        onClick = onToggleGrayscale,
+                    )
+                    if (useLiveCamera && hasFlash) {
+                        ViewfinderToggleChip(
+                            label = if (torchEnabled) "Flash On" else "Flash",
+                            borderColor = if (torchEnabled) quadLockedColor else vfRule,
+                            contentColor = if (torchEnabled) quadLockedColor else vfInk,
+                            onClick = {
+                                val next = !torchEnabled
+                                boundCamera?.cameraControl?.enableTorch(next)
+                                torchEnabled = next
+                            },
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Stroke-weight status indicator
+            // Status strip
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(statusBg, MaterialTheme.shapes.small)
-                    .border(1.dp, statusColor, MaterialTheme.shapes.small)
+                    .border(
+                        width = 1.dp,
+                        color = if (useLiveCamera && !isQuadLocked) vfRule else statusColor,
+                        shape = MaterialTheme.shapes.small,
+                    )
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -190,7 +278,7 @@ fun ScanScreen(
                 )
             }
 
-            // Document quad overlay preview with live CameraX feed (when permitted) or Proof Plate fallback
+            // Live CameraX preview + rectangle detector OR Proof Plate fallback
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -203,6 +291,7 @@ fun ScanScreen(
                         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                         onDispose {
                             runCatching { cameraProviderFuture.get().unbindAll() }
+                            runCatching { analysisExecutor.shutdown() }
                         }
                     }
 
@@ -218,53 +307,161 @@ fun ScanScreen(
                                             val preview = CameraXPreview.Builder().build().also {
                                                 it.surfaceProvider = surfaceProvider
                                             }
+                                            val analysis = ImageAnalysis.Builder()
+                                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                                .build()
+                                                .also { useCase ->
+                                                    useCase.setAnalyzer(analysisExecutor) { proxy ->
+                                                        analyzeFrameForQuad(
+                                                            proxy = proxy,
+                                                            smoother = quadSmoother,
+                                                            lastAnalysisMs = lastAnalysisMs,
+                                                        ) { state, w, h ->
+                                                            mainExecutor.execute {
+                                                                liveQuad = LiveQuadOverlay(state, w, h)
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             provider.unbindAll()
-                                            provider.bindToLifecycle(
+                                            val cam = provider.bindToLifecycle(
                                                 lifecycleOwner,
                                                 CameraSelector.DEFAULT_BACK_CAMERA,
                                                 preview,
                                                 imageCapture,
+                                                analysis,
                                             )
+                                            boundCamera = cam
+                                            hasFlash = cam.cameraInfo.hasFlashUnit()
+                                            cam.cameraInfo.zoomState.observe(lifecycleOwner) { z ->
+                                                if (z != null) {
+                                                    minZoom = z.minZoomRatio
+                                                    maxZoom = z.maxZoomRatio
+                                                    currentZoom = z.zoomRatio
+                                                }
+                                            }
                                         }.onFailure {
                                             cameraBindFailed = true
                                         }
                                     },
-                                    ContextCompat.getMainExecutor(ctx),
+                                    mainExecutor,
                                 )
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
 
-                    // Crisp '+' registration crosshairs framing live camera stream
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
                             .semantics {
-                                contentDescription = "Live camera preview with corner registration crosshairs"
+                                contentDescription = if (isQuadLocked) {
+                                    "Live camera preview with locked document rectangle"
+                                } else {
+                                    "Live camera preview searching for page edges"
+                                }
                             },
                     ) {
-                        val padX = size.width * 0.1f
-                        val padY = size.height * 0.08f
-                        val corners = listOf(
-                            Offset(padX, padY),
-                            Offset(size.width - padX, padY),
-                            Offset(size.width - padX, size.height - padY),
-                            Offset(padX, size.height - padY),
-                        )
-                        val arm = 14.dp.toPx()
-                        val strokeW = 2.dp.toPx()
-                        val quadPath = Path().apply {
-                            moveTo(corners[0].x, corners[0].y)
-                            lineTo(corners[1].x, corners[1].y)
-                            lineTo(corners[2].x, corners[2].y)
-                            lineTo(corners[3].x, corners[3].y)
-                            close()
+                        val overlay = liveQuad
+                        if (overlay != null && overlay.state.isLocked) {
+                            val quad = overlay.state.quad
+                            val viewW = size.width
+                            val viewH = size.height
+                            val p0 = mapNormalizedPointToFillCenter(quad.topLeft, overlay.srcWidth, overlay.srcHeight, viewW, viewH)
+                            val p1 = mapNormalizedPointToFillCenter(quad.topRight, overlay.srcWidth, overlay.srcHeight, viewW, viewH)
+                            val p2 = mapNormalizedPointToFillCenter(quad.bottomRight, overlay.srcWidth, overlay.srcHeight, viewW, viewH)
+                            val p3 = mapNormalizedPointToFillCenter(quad.bottomLeft, overlay.srcWidth, overlay.srcHeight, viewW, viewH)
+
+                            val dimPath = Path().apply {
+                                fillType = PathFillType.EvenOdd
+                                moveTo(0f, 0f)
+                                lineTo(viewW, 0f)
+                                lineTo(viewW, viewH)
+                                lineTo(0f, viewH)
+                                close()
+                                moveTo(p0.x, p0.y)
+                                lineTo(p1.x, p1.y)
+                                lineTo(p2.x, p2.y)
+                                lineTo(p3.x, p3.y)
+                                close()
+                            }
+                            drawPath(dimPath, color = quadExteriorDim)
+
+                            val borderColor = if (isStableLock) quadLockedColor else quadActiveColor
+                            val quadPath = Path().apply {
+                                moveTo(p0.x, p0.y)
+                                lineTo(p1.x, p1.y)
+                                lineTo(p2.x, p2.y)
+                                lineTo(p3.x, p3.y)
+                                close()
+                            }
+                            drawPath(
+                                path = quadPath,
+                                color = borderColor,
+                                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Square),
+                            )
+                            val tick = 10.dp.toPx()
+                            val tickW = 2.5.dp.toPx()
+                            listOf(p0, p1, p2, p3).forEach { corner ->
+                                drawLine(borderColor, Offset(corner.x - tick, corner.y), Offset(corner.x + tick, corner.y), tickW)
+                                drawLine(borderColor, Offset(corner.x, corner.y - tick), Offset(corner.x, corner.y + tick), tickW)
+                            }
+                        } else {
+                            // Subtle guide brackets while searching for page edges
+                            val padX = size.width * 0.1f
+                            val padY = size.height * 0.08f
+                            val arm = 18.dp.toPx()
+                            val w = 1.6.dp.toPx()
+                            val guide = vfInk.copy(alpha = 0.55f)
+                            drawLine(guide, Offset(padX, padY), Offset(padX + arm, padY), w)
+                            drawLine(guide, Offset(padX, padY), Offset(padX, padY + arm), w)
+                            drawLine(guide, Offset(size.width - padX, padY), Offset(size.width - padX - arm, padY), w)
+                            drawLine(guide, Offset(size.width - padX, padY), Offset(size.width - padX, padY + arm), w)
+                            drawLine(guide, Offset(size.width - padX, size.height - padY), Offset(size.width - padX - arm, size.height - padY), w)
+                            drawLine(guide, Offset(size.width - padX, size.height - padY), Offset(size.width - padX, size.height - padY - arm), w)
+                            drawLine(guide, Offset(padX, size.height - padY), Offset(padX + arm, size.height - padY), w)
+                            drawLine(guide, Offset(padX, size.height - padY), Offset(padX, size.height - padY - arm), w)
                         }
-                        drawPath(quadPath, color = quadStroke.copy(alpha = 0.72f), style = Stroke(1.2.dp.toPx()))
-                        corners.forEach { c ->
-                            drawLine(quadStroke, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), strokeWidth = strokeW)
-                            drawLine(quadStroke, Offset(c.x - arm, c.y), Offset(c.x + arm, c.y), strokeWidth = strokeW)
+                    }
+
+                    // CameraX zoom pills (bottom center inside viewfinder)
+                    if (zoomOptions.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            zoomOptions.forEach { ratio ->
+                                val selected = kotlin.math.abs(currentZoom - ratio) < 0.25f
+                                val label = if (ratio % 1f == 0f) "${ratio.toInt()}x" else "${ratio}x"
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .widthIn(min = 48.dp)
+                                        .background(
+                                            if (selected) quadLockedColor else vfBg.copy(alpha = 0.72f),
+                                            MaterialTheme.shapes.small,
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (selected) quadLockedColor else vfRule,
+                                            MaterialTheme.shapes.small,
+                                        )
+                                        .clickable {
+                                            boundCamera?.cameraControl?.setZoomRatio(ratio)
+                                        }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = FolioScanTokens.mono.tokenBar,
+                                        color = if (selected) vfBg else vfInk,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                         }
                     }
                 } else {
@@ -294,7 +491,7 @@ fun ScanScreen(
                             pageSurface = pageSurface,
                             pageInk = pageInk,
                             pageMuted = pageMuted,
-                            quadStroke = quadStroke,
+                            quadStroke = quadActiveColor,
                             eqPaint = eqPaint,
                         )
                     }
@@ -312,27 +509,17 @@ fun ScanScreen(
                     if (!hasCameraPermission || cameraBindFailed) {
                         ViewfinderToggleChip(
                             label = if (cameraBindFailed) "Camera Unavailable" else "Enable Camera",
-                            borderColor = quadStroke,
+                            borderColor = quadActiveColor,
                             contentColor = vfInk,
                             onClick = {
-                                if (cameraBindFailed) {
-                                    onImportImage()
-                                } else {
-                                    onRequestCameraPermission()
-                                }
+                                if (cameraBindFailed) onImportImage() else onRequestCameraPermission()
                             },
                         )
                     }
-                    ViewfinderToggleChip(
-                        label = "Import Image",
-                        borderColor = vfRule,
-                        contentColor = vfInk,
-                        onClick = onImportImage,
-                    )
                     if (!activeModel.installed && onOpenModels != null) {
                         ViewfinderToggleChip(
                             label = "Get ${activeModel.token}",
-                            borderColor = quadStroke,
+                            borderColor = sealStroke,
                             contentColor = vfInk,
                             onClick = onOpenModels,
                         )
@@ -341,7 +528,7 @@ fun ScanScreen(
             }
         }
 
-        // Bottom capture controls on app ground
+        // Bottom capture controls dock on app ground
         HairlineDivider()
         Column(
             modifier = Modifier
@@ -371,14 +558,36 @@ fun ScanScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ProofPlateIconButton(
-                    contentDescription = "Back to library",
-                    onClick = onBack,
+                // Gallery / Import Image button (48dp+ target)
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 64.dp)
+                        .border(1.dp, FolioScanTokens.colors.hairline, MaterialTheme.shapes.small)
+                        .clickable(onClick = if (cameraModeEnabled && !isInspection) onImportImage else onBack)
+                        .semantics {
+                            contentDescription = if (cameraModeEnabled && !isInspection) {
+                                "Import image from gallery"
+                            } else {
+                                "Back to library"
+                            }
+                            role = Role.Button
+                        }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    ProofBackIcon(
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    if (cameraModeEnabled && !isInspection) {
+                        Text(
+                            text = "IMPORT",
+                            style = FolioScanTokens.mono.sealStamp,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    } else {
+                        ProofBackIcon(
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
 
                 // Circular shutter button (68dp outer, 2dp Plate Ink ring)
@@ -390,15 +599,16 @@ fun ScanScreen(
                         .clickable(enabled = !isCapturing) {
                             if (useLiveCamera && onBitmapCaptured != null) {
                                 isCapturing = true
+                                val lockedQuadSnapshot = liveQuad?.state?.takeIf { it.isLocked }?.quad
                                 imageCapture.takePicture(
-                                    ContextCompat.getMainExecutor(context),
+                                    mainExecutor,
                                     object : ImageCapture.OnImageCapturedCallback() {
                                         override fun onCaptureSuccess(image: ImageProxy) {
                                             val bmp = imageProxyToBitmap(image)
                                             image.close()
                                             isCapturing = false
                                             if (bmp != null) {
-                                                onBitmapCaptured(bmp)
+                                                onBitmapCaptured(bmp, lockedQuadSnapshot)
                                             } else {
                                                 onCapture()
                                             }
@@ -415,7 +625,7 @@ fun ScanScreen(
                             }
                         }
                         .semantics {
-                            contentDescription = "Capture page and run offline extraction"
+                            contentDescription = "Capture page and open crop adjustment"
                             role = Role.Button
                         }
                         .padding(5.dp),
@@ -445,6 +655,85 @@ fun ScanScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * Exact `PreviewView.ScaleType.FILL_CENTER` mapping from normalized image coords `[0..1]`
+ * into viewport pixel coords so the live amber quadrilateral snaps pixel-for-pixel to the page.
+ */
+fun mapNormalizedPointToFillCenter(
+    pt: NormPoint,
+    srcW: Int,
+    srcH: Int,
+    viewW: Float,
+    viewH: Float,
+): Offset {
+    if (srcW <= 0 || srcH <= 0 || viewW <= 0f || viewH <= 0f) {
+        return Offset(pt.x * viewW, pt.y * viewH)
+    }
+    val scale = max(viewW / srcW.toFloat(), viewH / srcH.toFloat())
+    val drawnW = srcW * scale
+    val drawnH = srcH * scale
+    val offsetX = (viewW - drawnW) * 0.5f
+    val offsetY = (viewH - drawnH) * 0.5f
+    return Offset(offsetX + pt.x * drawnW, offsetY + pt.y * drawnH)
+}
+
+private fun analyzeFrameForQuad(
+    proxy: ImageProxy,
+    smoother: QuadSmoother,
+    lastAnalysisMs: AtomicLong,
+    onResult: (SmoothedQuadState, Int, Int) -> Unit,
+) {
+    try {
+        val now = SystemClock.elapsedRealtime()
+        val prev = lastAnalysisMs.get()
+        if (now - prev < 120L || !lastAnalysisMs.compareAndSet(prev, now)) {
+            return
+        }
+
+        val yPlane = proxy.planes.firstOrNull() ?: return
+        val srcW = proxy.width
+        val srcH = proxy.height
+        val rowStride = yPlane.rowStride
+        val pixelStride = yPlane.pixelStride
+        val buffer = yPlane.buffer
+        val rot = ((proxy.imageInfo.rotationDegrees % 360) + 360) % 360
+
+        val longest = max(srcW, srcH).coerceAtLeast(1)
+        val scale = (160f / longest.toFloat()).coerceAtMost(1f)
+        val sampleW = max(16, (srcW * scale).roundToInt())
+        val sampleH = max(16, (srcH * scale).roundToInt())
+
+        val (outW, outH) = if (rot == 90 || rot == 270) sampleH to sampleW else sampleW to sampleH
+        val gray = FloatArray(outW * outH)
+        val cap = buffer.capacity()
+
+        for (y in 0 until sampleH) {
+            val srcY = ((y.toFloat() / sampleH) * srcH).toInt().coerceIn(0, srcH - 1)
+            for (x in 0 until sampleW) {
+                val srcX = ((x.toFloat() / sampleW) * srcW).toInt().coerceIn(0, srcW - 1)
+                val idx = srcY * rowStride + srcX * pixelStride
+                val luma = if (idx in 0 until cap) (buffer.get(idx).toInt() and 0xFF) / 255f else 0f
+
+                val (dx, dy) = when (rot) {
+                    90 -> (sampleH - 1 - y) to x
+                    180 -> (sampleW - 1 - x) to (sampleH - 1 - y)
+                    270 -> y to (sampleW - 1 - x)
+                    else -> x to y
+                }
+                gray[dy * outW + dx] = luma
+            }
+        }
+
+        val detection = QuadGeometry.detectQuadWithConfidence(gray, outW, outH)
+        val smoothed = smoother.update(detection)
+        onResult(smoothed, outW, outH)
+    } catch (_: Exception) {
+        // Ignore transient analyzer frame errors; keep live stream smooth.
+    } finally {
+        proxy.close()
     }
 }
 
@@ -542,16 +831,14 @@ private fun DrawScope.drawDocumentQuad(
         close()
     }
     drawPath(quadPath, color = pagePaper)
-    drawPath(quadPath, color = quadStroke, style = Stroke(width = 1.5.dp.toPx()))
+    drawPath(quadPath, color = quadStroke, style = Stroke(width = 2.dp.toPx()))
 
-    // Slightly skewed academic page skeleton lines
     rotate(degrees = 2.2f, pivot = pt(155f, 186f)) {
         drawRect(pageInk.copy(alpha = 0.86f), pt(68f, 60f), Size(144f * scale, 10f * scale))
         drawRect(pageMuted.copy(alpha = 0.65f), pt(68f, 80f), Size(170f * scale, 4.5f * scale))
         drawRect(pageMuted.copy(alpha = 0.50f), pt(68f, 90f), Size(152f * scale, 4.5f * scale))
         drawRect(pageInk.copy(alpha = 0.72f), pt(68f, 100f), Size(124f * scale, 4.5f * scale))
 
-        // Table grid wireframe
         drawRect(
             pageInk.copy(alpha = 0.65f),
             pt(68f, 124f),
@@ -564,7 +851,6 @@ private fun DrawScope.drawDocumentQuad(
         drawLine(pageMuted.copy(alpha = 0.5f), pt(122f, 124f), pt(122f, 208f), 0.9.dp.toPx())
         drawLine(pageMuted.copy(alpha = 0.5f), pt(182f, 146f), pt(182f, 208f), 0.9.dp.toPx())
 
-        // Equation callout box
         drawRect(pageSurface.copy(alpha = 0.88f), pt(68f, 230f), Size(170f * scale, 44f * scale))
         drawRect(
             pageMuted.copy(alpha = 0.85f),
@@ -578,7 +864,6 @@ private fun DrawScope.drawDocumentQuad(
         drawRect(pageMuted.copy(alpha = 0.45f), pt(68f, 290f), Size(150f * scale, 4.5f * scale))
     }
 
-    // Crisp '+' registration crosshairs on all 4 detected corners
     val arm = 12f * scale
     val strokeW = 2.dp.toPx()
     listOf(tl, tr, br, bl).forEach { c ->

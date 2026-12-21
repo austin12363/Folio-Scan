@@ -21,6 +21,9 @@ import com.folioscan.export.ExportOptions as CoreExportOptions
 import com.folioscan.export.ExportRegion
 import com.folioscan.export.ExportRegionType
 import com.folioscan.export.ExportResult
+import com.folioscan.imaging.NormPoint
+import com.folioscan.imaging.QuadGeometry
+import com.folioscan.imaging.QuadPoints
 import com.folioscan.ocr.LlamaJniBridge
 import com.folioscan.ocr.OcrEngineStatus
 import com.folioscan.ocr.OcrRegionType
@@ -72,6 +75,10 @@ data class FolioScanUiState(
     val updateState: UpdateCheckState = UpdateCheckState.Idle,
     val canInstallPackages: Boolean = true,
     val captureMode: CaptureMode = CaptureMode.SINGLE,
+    val cropRevision: Int = 0,
+    val pendingCropQuad: QuadPoints = QuadPoints.defaultInset(),
+    val isDetectingCropQuad: Boolean = false,
+    val pendingCropReturnRoute: FolioScanRoute = FolioScanRoute.SCAN,
     val processingStep: Int = 0,
     val processingFraction: Float? = null,
     val processingStageLabel: String? = null,
@@ -131,6 +138,12 @@ class FolioScanViewModel(
     private var lastExportResult: ExportResult? = null
     private var ocrJob: Job? = null
     private var updateJob: Job? = null
+    private var cropDetectJob: Job? = null
+    private var pendingCropSourceLabel: String = "Scanned Plate"
+
+    @Volatile
+    var pendingCropBitmap: Bitmap? = null
+        private set
 
     init {
         refreshMemorySnapshot()
@@ -304,6 +317,10 @@ class FolioScanViewModel(
                 closeExportSheet()
                 true
             }
+            state.currentRoute == FolioScanRoute.CROP -> {
+                cancelCrop()
+                true
+            }
             state.currentRoute == FolioScanRoute.SETUP && state.setupCompleted -> {
                 navigateTo(FolioScanRoute.MODELS)
                 true
@@ -436,10 +453,123 @@ class FolioScanViewModel(
     }
 
     /**
+     * Stages a captured or imported bitmap in the interactive 4-corner Crop & Adjust screen.
+     * Uses [initialQuad] if valid, otherwise runs edge-based quad detection on `Dispatchers.Default`.
+     */
+    fun stageImageForCrop(
+        bitmap: Bitmap,
+        initialQuad: QuadPoints? = null,
+        sourceLabel: String = "Scanned Plate",
+    ) {
+        cropDetectJob?.cancel()
+        val returnRoute = if (_uiState.value.currentRoute == FolioScanRoute.CROP) {
+            _uiState.value.pendingCropReturnRoute
+        } else {
+            _uiState.value.currentRoute
+        }
+        pendingCropBitmap = bitmap
+        pendingCropSourceLabel = sourceLabel
+
+        val hasValidInitial = initialQuad != null && initialQuad.isConvex() && initialQuad.area() >= 0.14f
+        _uiState.update { cur ->
+            cur.copy(
+                pendingCropReturnRoute = returnRoute,
+                pendingCropQuad = if (hasValidInitial) initialQuad!! else QuadPoints.defaultInset(0.03f),
+                isDetectingCropQuad = !hasValidInitial,
+                cropRevision = cur.cropRevision + 1,
+                currentRoute = FolioScanRoute.CROP,
+            )
+        }
+
+        if (!hasValidInitial) {
+            autoDetectCropQuad()
+        }
+    }
+
+    fun updateCropQuad(quad: QuadPoints) {
+        if (quad.isConvex() && quad.area() >= 0.04f) {
+            _uiState.update { it.copy(pendingCropQuad = quad) }
+        }
+    }
+
+    fun autoDetectCropQuad() {
+        val bitmap = pendingCropBitmap ?: return
+        cropDetectJob?.cancel()
+        _uiState.update { it.copy(isDetectingCropQuad = true) }
+        cropDetectJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching { container.documentPreprocessor.detectDocumentQuadWithConfidence(bitmap) }.getOrNull()
+            }
+            _uiState.update { cur ->
+                if (result != null && result.quad.isConvex() && result.quad.area() >= 0.14f) {
+                    cur.copy(
+                        pendingCropQuad = result.quad,
+                        isDetectingCropQuad = false,
+                        cropRevision = cur.cropRevision + 1,
+                    )
+                } else {
+                    cur.copy(isDetectingCropQuad = false)
+                }
+            }
+        }
+    }
+
+    fun resetCropQuadFull() {
+        _uiState.update { cur ->
+            cur.copy(
+                pendingCropQuad = QuadPoints.defaultInset(0f),
+                cropRevision = cur.cropRevision + 1,
+            )
+        }
+    }
+
+    fun rotatePendingCropBitmap() {
+        val currentBitmap = pendingCropBitmap ?: return
+        cropDetectJob?.cancel()
+        val oldQuad = _uiState.value.pendingCropQuad
+        viewModelScope.launch {
+            val rotated = withContext(Dispatchers.Default) {
+                container.documentPreprocessor.rotateBitmap(currentBitmap, 90)
+            }
+            val rotatedCorners = oldQuad.asList().map { pt ->
+                NormPoint(x = (1f - pt.y).coerceIn(0f, 1f), y = pt.x.coerceIn(0f, 1f))
+            }
+            val nextQuad = QuadGeometry.orderCorners(rotatedCorners)
+            pendingCropBitmap = rotated
+            _uiState.update { cur ->
+                cur.copy(
+                    pendingCropQuad = nextQuad,
+                    cropRevision = cur.cropRevision + 1,
+                )
+            }
+        }
+    }
+
+    fun cancelCrop() {
+        cropDetectJob?.cancel()
+        val backRoute = _uiState.value.pendingCropReturnRoute
+        pendingCropBitmap = null
+        _uiState.update { it.copy(currentRoute = backRoute, isDetectingCropQuad = false) }
+    }
+
+    fun confirmCropAndExtract() {
+        val bitmap = pendingCropBitmap ?: return
+        val quad = _uiState.value.pendingCropQuad
+        val label = pendingCropSourceLabel
+        cropDetectJob?.cancel()
+        pendingCropBitmap = null
+        captureOrImportBitmap(bitmap = bitmap, sourceLabel = label, overrideQuad = quad)
+    }
+
+    /**
      * Runs the real preprocessing + PaddleOCR pipeline on a captured or imported bitmap.
      * Uses `ocrResult.suggestedTitle` for the saved plate title and never fabricates mock text.
      */
-    fun captureOrImportBitmap(bitmap: Bitmap, sourceLabel: String = "Scanned Plate") {
+    fun captureOrImportBitmap(
+        bitmap: Bitmap,
+        sourceLabel: String = "Scanned Plate",
+        overrideQuad: QuadPoints? = null,
+    ) {
         ocrJob?.cancel()
 
         val state = _uiState.value
@@ -479,6 +609,7 @@ class FolioScanViewModel(
                 softGrayscale = state.softGrayscale,
                 dpi = 300,
                 saveRegionCrops = true,
+                overrideQuad = overrideQuad,
             )
 
             val ocrResult = runCatching {

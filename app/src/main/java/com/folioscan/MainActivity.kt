@@ -73,7 +73,11 @@ class MainActivity : ComponentActivity() {
                     scope.launch {
                         val bitmap = decodeUriToBitmap(uri)
                         if (bitmap != null) {
-                            viewModel.captureOrImportBitmap(bitmap, sourceLabel = "Imported Scan")
+                            viewModel.stageImageForCrop(
+                                bitmap = bitmap,
+                                initialQuad = null,
+                                sourceLabel = "Imported Scan",
+                            )
                         } else {
                             viewModel.notifyMessage("Could not decode selected image")
                         }

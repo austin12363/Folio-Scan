@@ -109,4 +109,87 @@ class QuadGeometryTest {
         assertTrue("Mid stroke should remain lighter than bold ink", mid > bold)
         assertTrue("Edge should not collapse to pure white or black", edge in 40..240)
     }
+
+    @Test
+    fun detectQuadWithConfidence_ignoresLeftSpiralNoiseAndShadedCorner() {
+        val w = 144
+        val h = 192
+        // Dark desk background.
+        val gray = FloatArray(w * h) { 0.14f }
+
+        // Bright page starting after left spiral margin (x: 20..136, y: 8..180) with uneven shading.
+        for (y in 8 until 180) {
+            for (x in 20 until 136) {
+                val shade = if (x > 95 && y > 130) 0.72f else 0.94f
+                gray[y * w + x] = shade
+            }
+        }
+        // Dark text lines inside the page (morphological closing must erase these).
+        for (y in 30 until 160 step 10) {
+            for (x in 32 until 124) {
+                gray[y * w + x] = 0.22f
+                gray[(y + 1) * w + x] = 0.22f
+            }
+        }
+        // Left spiral binding rings / comb teeth (x: 3..14) outside the true left page edge (x = 20).
+        for (y in 14 until 176 step 12) {
+            for (dy in 0..4) {
+                for (x in 4..12) {
+                    gray[(y + dy) * w + x] = 0.78f
+                }
+            }
+        }
+
+        val result = QuadGeometry.detectQuadWithConfidence(gray, w, h)
+        assertTrue("Should lock confidently onto page boundary (conf=${result.confidence})", result.isLocked)
+        assertTrue("Detected quad should be convex", result.quad.isConvex())
+        assertEquals(20f / (w - 1), result.quad.topLeft.x, 0.05f)
+        assertEquals(8f / (h - 1), result.quad.topLeft.y, 0.05f)
+        assertEquals(136f / (w - 1), result.quad.bottomRight.x, 0.05f)
+        assertEquals(180f / (h - 1), result.quad.bottomRight.y, 0.05f)
+    }
+
+    @Test
+    fun quadSmoother_stabilizesAndLocksAfterConsecutiveFrames() {
+        val smoother = QuadSmoother(
+            alpha = 0.35f,
+            snapThreshold = 0.18f,
+            stableThreshold = 0.022f,
+            stableFramesRequired = 3,
+            maxLostFrames = 5,
+        )
+        val base = QuadPoints(
+            topLeft = NormPoint(0.10f, 0.10f),
+            topRight = NormPoint(0.90f, 0.10f),
+            bottomRight = NormPoint(0.90f, 0.90f),
+            bottomLeft = NormPoint(0.10f, 0.90f),
+        )
+        val jittered = QuadPoints(
+            topLeft = NormPoint(0.105f, 0.103f),
+            topRight = NormPoint(0.896f, 0.104f),
+            bottomRight = NormPoint(0.904f, 0.897f),
+            bottomLeft = NormPoint(0.097f, 0.905f),
+        )
+
+        val s1 = smoother.update(QuadDetectionResult(base, confidence = 0.85f, isLocked = true))
+        assertTrue(s1.isLocked)
+        assertFalse("First frame should not yet be stable lock", s1.isStableLock)
+
+        val s2 = smoother.update(QuadDetectionResult(jittered, confidence = 0.86f, isLocked = true))
+        assertTrue(s2.isLocked)
+        assertFalse("Second frame should not yet be stable lock", s2.isStableLock)
+
+        val s3 = smoother.update(QuadDetectionResult(base, confidence = 0.88f, isLocked = true))
+        assertTrue(s3.isLocked)
+        assertTrue("Third consecutive stable frame should achieve stable lock", s3.isStableLock)
+
+        // Reset after 5 consecutive unlocked frames.
+        repeat(4) {
+            val held = smoother.update(QuadDetectionResult(QuadPoints.defaultInset(), confidence = 0.1f, isLocked = false))
+            assertTrue("Brief drop should hold previous lock", held.isLocked)
+            assertFalse("Drop should clear stableLock", held.isStableLock)
+        }
+        val lost = smoother.update(QuadDetectionResult(QuadPoints.defaultInset(), confidence = 0.1f, isLocked = false))
+        assertFalse("Should unlock after maxLostFrames missed frames", lost.isLocked)
+    }
 }

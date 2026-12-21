@@ -320,6 +320,7 @@ class TwoStageOcrPipeline(
 
         val preprocessed = preprocessor.preprocess(
             source = sourceBitmap,
+            overrideQuad = options.overrideQuad,
             softGrayscale = options.softGrayscale,
             maxResolutionPx = options.maxCropResolutionPx,
         )

@@ -235,7 +235,7 @@ object ModelCatalog {
             recommendedMinRamGb = 8,
             speed12Gb = "~7 s/pg",
             speed8Gb = "~14 s/pg",
-            note = "Optional VLM weights — requires native llama.cpp CMake build (not yet linked in APK).",
+            note = "On-device 0.9B multimodal VLM powered by bundled llama.cpp + libmtmd (tables, bold/italic & LaTeX).",
             artifacts = listOf(
                 ModelArtifact(
                     fileName = FILE_PADDLE_VL_GGUF,

@@ -78,6 +78,7 @@ data class OcrRunOptions(
     val nThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 6),
     val nCtx: Int = 4096,
     val saveRegionCrops: Boolean = false,
+    val overrideQuad: com.folioscan.imaging.QuadPoints? = null,
 )
 
 data class OcrProgress(

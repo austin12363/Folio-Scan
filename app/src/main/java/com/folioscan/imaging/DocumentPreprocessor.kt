@@ -112,12 +112,138 @@ data class QuadPoints(
 }
 
 /**
- * Pure-Kotlin geometry and edge-based quad detection routines (JVM unit-testable without Robolectric).
+ * Result of automatic document boundary detection including consensus confidence and lock status.
+ */
+data class QuadDetectionResult(
+    val quad: QuadPoints,
+    val confidence: Float,
+    val isLocked: Boolean,
+)
+
+/**
+ * Temporal EMA output emitted by [QuadSmoother] for the live CameraX viewfinder overlay.
+ */
+data class SmoothedQuadState(
+    val quad: QuadPoints,
+    val isLocked: Boolean,
+    val isStableLock: Boolean,
+    val confidence: Float,
+)
+
+/**
+ * Exponential moving-average stabilizer for frame-by-frame live document quad detection.
+ *
+ * Snaps immediately on the first lock or when any corner jumps past [snapThreshold] (e.g., moving
+ * to a new page), declares [SmoothedQuadState.isStableLock] after [stableFramesRequired]
+ * consecutive low-jitter frames, and resets cleanly after [maxLostFrames] missed frames.
+ */
+class QuadSmoother(
+    private val alpha: Float = 0.35f,
+    private val snapThreshold: Float = 0.18f,
+    private val stableThreshold: Float = 0.022f,
+    private val stableFramesRequired: Int = 3,
+    private val maxLostFrames: Int = 5,
+) {
+    private var currentQuad: QuadPoints? = null
+    private var lastConfidence: Float = 0f
+    private var stableFrames: Int = 0
+    private var lostFrames: Int = 0
+
+    fun update(detection: QuadDetectionResult): SmoothedQuadState {
+        if (!detection.isLocked) {
+            lostFrames++
+            stableFrames = 0
+            if (lostFrames >= maxLostFrames || currentQuad == null) {
+                val fallback = currentQuad ?: detection.quad
+                if (lostFrames >= maxLostFrames) {
+                    reset()
+                    return SmoothedQuadState(
+                        quad = detection.quad,
+                        isLocked = false,
+                        isStableLock = false,
+                        confidence = detection.confidence,
+                    )
+                }
+                return SmoothedQuadState(
+                    quad = fallback,
+                    isLocked = false,
+                    isStableLock = false,
+                    confidence = detection.confidence,
+                )
+            }
+            // Hold last locked quad briefly across transient dropped frames.
+            return SmoothedQuadState(
+                quad = currentQuad!!,
+                isLocked = true,
+                isStableLock = false,
+                confidence = lastConfidence * 0.85f,
+            )
+        }
+
+        lostFrames = 0
+        val prev = currentQuad
+        val next = if (prev == null || maxCornerDelta(prev, detection.quad) > snapThreshold) {
+            stableFrames = 1
+            detection.quad
+        } else {
+            val blended = lerpQuad(prev, detection.quad, alpha.coerceIn(0.05f, 1f))
+            if (maxCornerDelta(prev, detection.quad) <= stableThreshold) {
+                stableFrames++
+            } else {
+                stableFrames = 1
+            }
+            blended
+        }
+
+        currentQuad = next
+        lastConfidence = detection.confidence
+        return SmoothedQuadState(
+            quad = next,
+            isLocked = true,
+            isStableLock = stableFrames >= stableFramesRequired,
+            confidence = detection.confidence,
+        )
+    }
+
+    fun reset() {
+        currentQuad = null
+        lastConfidence = 0f
+        stableFrames = 0
+        lostFrames = 0
+    }
+
+    private fun maxCornerDelta(a: QuadPoints, b: QuadPoints): Float = maxOf(
+        hypot(a.topLeft.x - b.topLeft.x, a.topLeft.y - b.topLeft.y),
+        hypot(a.topRight.x - b.topRight.x, a.topRight.y - b.topRight.y),
+        hypot(a.bottomRight.x - b.bottomRight.x, a.bottomRight.y - b.bottomRight.y),
+        hypot(a.bottomLeft.x - b.bottomLeft.x, a.bottomLeft.y - b.bottomLeft.y),
+    )
+
+    private fun lerpQuad(a: QuadPoints, b: QuadPoints, t: Float): QuadPoints = QuadPoints(
+        topLeft = lerpPoint(a.topLeft, b.topLeft, t),
+        topRight = lerpPoint(a.topRight, b.topRight, t),
+        bottomRight = lerpPoint(a.bottomRight, b.bottomRight, t),
+        bottomLeft = lerpPoint(a.bottomLeft, b.bottomLeft, t),
+    )
+
+    private fun lerpPoint(a: NormPoint, b: NormPoint, t: Float): NormPoint = NormPoint(
+        x = (a.x + (b.x - a.x) * t).coerceIn(0f, 1f),
+        y = (a.y + (b.y - a.y) * t).coerceIn(0f, 1f),
+    )
+}
+
+/**
+ * Pure-Kotlin geometry and V3 edge-based quad detection routines (JVM unit-testable without Robolectric).
  */
 object QuadGeometry {
 
-    private const val MIN_QUAD_AREA = 0.16f
-    private const val EDGE_PERCENTILE_THRESHOLD = 0.88f
+    private const val MIN_QUAD_AREA = 0.14f
+    private const val MIN_LOCK_CONFIDENCE = 0.40f
+    private const val FALLBACK_CONFIDENCE_THRESHOLD = 0.35f
+    private const val MAX_EDGE_TILT_SLOPE = 0.45f
+    private const val SCAN_MARGIN_START = 0.14f
+    private const val SCAN_MARGIN_END = 0.86f
+    private const val MAX_RANSAC_SAMPLES = 22
 
     /**
      * Orders 4 arbitrary corner points into consistent clockwise TL -> TR -> BR -> BL order
@@ -157,147 +283,396 @@ object QuadGeometry {
     }
 
     /**
-     * Detects the dominant document page quadrilateral from a normalized luminance array (`0f..1f`)
-     * using Sobel gradient magnitudes and quadrant extremal corner extraction.
-     *
-     * Falls back to [QuadPoints.defaultInset] when the scene is uniform or lacks a valid convex
-     * document boundary.
+     * Detects the dominant document page quadrilateral from a normalized luminance array (`0f..1f`).
+     * Delegates to [detectQuadWithConfidence].
      */
     fun detectQuadFromLuminance(
         gray: FloatArray,
         width: Int,
         height: Int,
-    ): QuadPoints {
+    ): QuadPoints = detectQuadWithConfidence(gray, width, height).quad
+
+    /**
+     * V3 Morphologically-Closed Directional-Gradient + 4-Line Deterministic RANSAC detector.
+     *
+     * Runs a primary bright-page-on-dark-desk pass on a morphologically closed luminance buffer
+     * (suppressing dark text, watermarks, column rules, and spiral-comb gaps), with an automatic
+     * dark-on-bright opened-luminance fallback when primary confidence is low.
+     */
+    fun detectQuadWithConfidence(
+        gray: FloatArray,
+        width: Int,
+        height: Int,
+    ): QuadDetectionResult {
         if (width < 12 || height < 12 || gray.size != width * height) {
-            return QuadPoints.defaultInset()
+            return QuadDetectionResult(QuadPoints.defaultInset(), 0f, false)
         }
 
-        val grad = FloatArray(width * height)
-        var maxGrad = 0f
+        val radius = (min(width, height) / 36).coerceIn(2, 6)
+
+        // Primary pass: bright page on darker background (morphological closing erases dark print).
+        val closed = morphologicalClose(gray, width, height, radius)
+        val primary = runDirectionalRansac(
+            image = closed,
+            width = width,
+            height = height,
+            brightOnDark = true,
+        )
+        if (primary != null && primary.confidence >= FALLBACK_CONFIDENCE_THRESHOLD) {
+            return primary
+        }
+
+        // Fallback pass: dark page/screen on brighter background (morphological opening).
+        val opened = morphologicalOpen(gray, width, height, radius)
+        val fallback = runDirectionalRansac(
+            image = opened,
+            width = width,
+            height = height,
+            brightOnDark = false,
+        )
+
+        val winner = listOfNotNull(primary, fallback).maxByOrNull { it.confidence }
+        return winner ?: QuadDetectionResult(QuadPoints.defaultInset(), 0f, false)
+    }
+
+    private data class EdgeSample(val u: Float, val v: Float)
+
+    /**
+     * Line fit parameterized as `v = m * u + b`:
+     * - Horizontal edge (`top`/`bottom`): `u = x`, `v = y`
+     * - Vertical edge (`left`/`right`): `u = y`, `v = x`
+     */
+    private data class LineFit(
+        val slope: Float,
+        val intercept: Float,
+        val inlierRatio: Float,
+    )
+
+    private fun runDirectionalRansac(
+        image: FloatArray,
+        width: Int,
+        height: Int,
+        brightOnDark: Boolean,
+    ): QuadDetectionResult? {
+        val total = width * height
+        val gx = FloatArray(total)
+        val gy = FloatArray(total)
+        var maxG = 0f
 
         for (y in 1 until height - 1) {
             val row = y * width
             for (x in 1 until width - 1) {
-                val tl = gray[row - width + x - 1]
-                val tc = gray[row - width + x]
-                val tr = gray[row - width + x + 1]
-                val ml = gray[row + x - 1]
-                val mr = gray[row + x + 1]
-                val bl = gray[row + width + x - 1]
-                val bc = gray[row + width + x]
-                val br = gray[row + width + x + 1]
+                val tl = image[row - width + x - 1]
+                val tc = image[row - width + x]
+                val tr = image[row - width + x + 1]
+                val ml = image[row + x - 1]
+                val mr = image[row + x + 1]
+                val bl = image[row + width + x - 1]
+                val bc = image[row + width + x]
+                val br = image[row + width + x + 1]
 
-                val gx = -tl + tr - 2f * ml + 2f * mr - bl + br
-                val gy = -tl - 2f * tc - tr + bl + 2f * bc + br
-                val mag = sqrt(gx * gx + gy * gy)
-                grad[row + x] = mag
-                if (mag > maxGrad) maxGrad = mag
+                val dx = -tl + tr - 2f * ml + 2f * mr - bl + br
+                val dy = -tl - 2f * tc - tr + bl + 2f * bc + br
+                gx[row + x] = dx
+                gy[row + x] = dy
+                val adx = abs(dx)
+                val ady = abs(dy)
+                if (adx > maxG) maxG = adx
+                if (ady > maxG) maxG = ady
             }
         }
 
-        // Uniform or extremely low-contrast scene: fall back cleanly.
-        if (maxGrad < 0.12f) {
-            return QuadPoints.defaultInset()
-        }
+        if (maxG < 0.08f) return null
 
-        // Compute adaptive edge threshold from a coarse histogram so strong page edges isolate cleanly.
-        val bins = IntArray(64)
-        for (i in grad.indices) {
-            val normalized = (grad[i] / maxGrad).coerceIn(0f, 1f)
-            val bin = (normalized * 63f).roundToInt().coerceIn(0, 63)
-            bins[bin]++
-        }
-        val targetCount = (grad.size * EDGE_PERCENTILE_THRESHOLD).roundToInt()
-        var accum = 0
-        var thresholdBin = 20
-        for (b in bins.indices) {
-            accum += bins[b]
-            if (accum >= targetCount) {
-                thresholdBin = b
-                break
+        val minStep = max(0.18f, maxG * 0.18f)
+        val sign = if (brightOnDark) 1f else -1f
+
+        val xStart = max(1, (width * SCAN_MARGIN_START).roundToInt())
+        val xEnd = min(width - 2, (width * SCAN_MARGIN_END).roundToInt())
+        val yStart = max(1, (height * SCAN_MARGIN_START).roundToInt())
+        val yEnd = min(height - 2, (height * SCAN_MARGIN_END).roundToInt())
+        val halfW = width / 2
+        val halfH = height / 2
+
+        val topSamples = mutableListOf<EdgeSample>()
+        val bottomSamples = mutableListOf<EdgeSample>()
+        for (x in xStart..xEnd) {
+            var bestTopY = -1
+            var bestTopScore = minStep
+            for (y in 1 until halfH) {
+                val idx = y * width + x
+                val vGrad = gy[idx]
+                val hGrad = gx[idx]
+                val s = vGrad * sign
+                if (s > bestTopScore && abs(vGrad) > abs(hGrad) * 1.2f) {
+                    bestTopScore = s
+                    bestTopY = y
+                }
             }
+            if (bestTopY >= 0) topSamples.add(EdgeSample(x.toFloat(), bestTopY.toFloat()))
+
+            var bestBotY = -1
+            var bestBotScore = minStep
+            for (y in (height - 2) downTo halfH) {
+                val idx = y * width + x
+                val vGrad = gy[idx]
+                val hGrad = gx[idx]
+                val s = -vGrad * sign
+                if (s > bestBotScore && abs(vGrad) > abs(hGrad) * 1.2f) {
+                    bestBotScore = s
+                    bestBotY = y
+                }
+            }
+            if (bestBotY >= 0) bottomSamples.add(EdgeSample(x.toFloat(), bestBotY.toFloat()))
         }
-        val edgeThreshold = max(0.10f * maxGrad, (thresholdBin / 63f) * maxGrad)
 
-        // Track extremal strong edge points nearest each image corner.
-        val marginX = 1
-        val marginY = 1
-        val maxSum = (width - 1 + height - 1).toFloat()
-
-        var bestTlScore = Float.POSITIVE_INFINITY
-        var bestTrScore = Float.NEGATIVE_INFINITY
-        var bestBrScore = Float.NEGATIVE_INFINITY
-        var bestBlScore = Float.NEGATIVE_INFINITY
-
-        var tlPt: NormPoint? = null
-        var trPt: NormPoint? = null
-        var brPt: NormPoint? = null
-        var blPt: NormPoint? = null
-        var edgeCount = 0
-
-        val invW = 1f / (width - 1).toFloat()
-        val invH = 1f / (height - 1).toFloat()
-
-        for (y in marginY until height - marginY) {
+        val leftSamples = mutableListOf<EdgeSample>()
+        val rightSamples = mutableListOf<EdgeSample>()
+        for (y in yStart..yEnd) {
             val row = y * width
-            for (x in marginX until width - marginX) {
-                if (grad[row + x] < edgeThreshold) continue
-                edgeCount++
+            var bestLeftX = -1
+            var bestLeftScore = minStep
+            for (x in 1 until halfW) {
+                val idx = row + x
+                val hGrad = gx[idx]
+                val vGrad = gy[idx]
+                val s = hGrad * sign
+                if (s > bestLeftScore && abs(hGrad) > abs(vGrad) * 1.2f) {
+                    bestLeftScore = s
+                    bestLeftX = x
+                }
+            }
+            if (bestLeftX >= 0) leftSamples.add(EdgeSample(y.toFloat(), bestLeftX.toFloat()))
 
-                val sum = (x + y).toFloat()
-                val diff = (x - y).toFloat()
+            var bestRightX = -1
+            var bestRightScore = minStep
+            for (x in (width - 2) downTo halfW) {
+                val idx = row + x
+                val hGrad = gx[idx]
+                val vGrad = gy[idx]
+                val s = -hGrad * sign
+                if (s > bestRightScore && abs(hGrad) > abs(vGrad) * 1.2f) {
+                    bestRightScore = s
+                    bestRightX = x
+                }
+            }
+            if (bestRightX >= 0) rightSamples.add(EdgeSample(y.toFloat(), bestRightX.toFloat()))
+        }
 
-                if (sum < bestTlScore) {
-                    bestTlScore = sum
-                    tlPt = NormPoint(x * invW, y * invH)
+        val expectedHoriz = max(1, xEnd - xStart + 1)
+        val expectedVert = max(1, yEnd - yStart + 1)
+        val tol = max(2.0f, min(width, height) * 0.014f)
+
+        val topLine = fitLineRansac(topSamples, expectedHoriz, tol) ?: return null
+        val bottomLine = fitLineRansac(bottomSamples, expectedHoriz, tol) ?: return null
+        val leftLine = fitLineRansac(leftSamples, expectedVert, tol) ?: return null
+        val rightLine = fitLineRansac(rightSamples, expectedVert, tol) ?: return null
+
+        val invW = 1f / (width - 1).coerceAtLeast(1).toFloat()
+        val invH = 1f / (height - 1).coerceAtLeast(1).toFloat()
+
+        val tl = intersectHV(topLine, leftLine, invW, invH) ?: return null
+        val tr = intersectHV(topLine, rightLine, invW, invH) ?: return null
+        val br = intersectHV(bottomLine, rightLine, invW, invH) ?: return null
+        val bl = intersectHV(bottomLine, leftLine, invW, invH) ?: return null
+
+        val quad = orderCorners(listOf(tl, tr, br, bl))
+        if (!quad.isConvex() || quad.area() < MIN_QUAD_AREA) return null
+
+        val confidence = ((topLine.inlierRatio + bottomLine.inlierRatio + leftLine.inlierRatio + rightLine.inlierRatio) * 0.25f)
+            .coerceIn(0f, 1f)
+        return QuadDetectionResult(
+            quad = quad,
+            confidence = confidence,
+            isLocked = confidence >= MIN_LOCK_CONFIDENCE,
+        )
+    }
+
+    /**
+     * Deterministic pair-sampled RANSAC followed by OLS refit on the winning inlier set.
+     */
+    private fun fitLineRansac(
+        samples: List<EdgeSample>,
+        expectedCount: Int,
+        tolerancePx: Float,
+    ): LineFit? {
+        if (samples.size < 4) return null
+
+        val probeIndices = if (samples.size <= MAX_RANSAC_SAMPLES) {
+            samples.indices.toList()
+        } else {
+            val step = (samples.size - 1).toFloat() / (MAX_RANSAC_SAMPLES - 1).toFloat()
+            (0 until MAX_RANSAC_SAMPLES).map { (it * step).roundToInt().coerceIn(0, samples.lastIndex) }.distinct()
+        }
+
+        var bestSlope = 0f
+        var bestIntercept = 0f
+        var bestCount = 0
+
+        for (i in probeIndices.indices) {
+            val p1 = samples[probeIndices[i]]
+            for (j in i + 1 until probeIndices.size) {
+                val p2 = samples[probeIndices[j]]
+                val du = p2.u - p1.u
+                if (abs(du) < 4f) continue
+                val slope = (p2.v - p1.v) / du
+                if (abs(slope) > MAX_EDGE_TILT_SLOPE) continue
+                val intercept = p1.v - slope * p1.u
+                val invNorm = 1f / sqrt(1f + slope * slope)
+
+                var count = 0
+                for (k in samples.indices) {
+                    val s = samples[k]
+                    val dist = abs(s.v - (slope * s.u + intercept)) * invNorm
+                    if (dist <= tolerancePx) count++
                 }
-                if (diff > bestTrScore) {
-                    bestTrScore = diff
-                    trPt = NormPoint(x * invW, y * invH)
-                }
-                if (sum > bestBrScore) {
-                    bestBrScore = sum
-                    brPt = NormPoint(x * invW, y * invH)
-                }
-                if (-diff > bestBlScore) {
-                    bestBlScore = -diff
-                    blPt = NormPoint(x * invW, y * invH)
+                if (count > bestCount) {
+                    bestCount = count
+                    bestSlope = slope
+                    bestIntercept = intercept
                 }
             }
         }
 
-        if (edgeCount < max(16, (width + height) / 4) ||
-            tlPt == null || trPt == null || brPt == null || blPt == null
-        ) {
-            return QuadPoints.defaultInset()
-        }
+        if (bestCount < 3) return null
 
-        // Guard against wildly degenerate edge noise spanning almost nothing.
-        if (bestTlScore > maxSum * 0.7f && bestBrScore < maxSum * 0.3f) {
-            return QuadPoints.defaultInset()
+        // Collect all inliers against the winning consensus line and refit with OLS.
+        val bestInvNorm = 1f / sqrt(1f + bestSlope * bestSlope)
+        var sumU = 0.0
+        var sumV = 0.0
+        var inlierCount = 0
+        val inliers = ArrayList<EdgeSample>(bestCount)
+        for (s in samples) {
+            val dist = abs(s.v - (bestSlope * s.u + bestIntercept)) * bestInvNorm
+            if (dist <= tolerancePx) {
+                inliers.add(s)
+                sumU += s.u
+                sumV += s.v
+                inlierCount++
+            }
         }
+        if (inlierCount < 3) return null
 
-        val candidate = orderCorners(listOf(tlPt, trPt, brPt, blPt))
-        return if (candidate.isConvex() && candidate.area() >= MIN_QUAD_AREA) {
-            candidate
-        } else {
-            QuadPoints.defaultInset()
+        val meanU = sumU / inlierCount
+        val meanV = sumV / inlierCount
+        var num = 0.0
+        var den = 0.0
+        for (s in inliers) {
+            val du = s.u - meanU
+            num += du * (s.v - meanV)
+            den += du * du
         }
+        val refitSlope = if (den > 1e-6) (num / den).toFloat() else bestSlope
+        if (abs(refitSlope) > MAX_EDGE_TILT_SLOPE) return null
+        val refitIntercept = (meanV - refitSlope * meanU).toFloat()
+
+        return LineFit(
+            slope = refitSlope,
+            intercept = refitIntercept,
+            inlierRatio = (inlierCount.toFloat() / expectedCount.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f),
+        )
+    }
+
+    /**
+     * Intersects horizontal line `y = mH * x + bH` and vertical line `x = mV * y + bV`, returning
+     * a clamped normalized point.
+     */
+    private fun intersectHV(
+        horiz: LineFit,
+        vert: LineFit,
+        invW: Float,
+        invH: Float,
+    ): NormPoint? {
+        val denom = 1f - vert.slope * horiz.slope
+        if (abs(denom) < 1e-4f) return null
+        val x = (vert.slope * horiz.intercept + vert.intercept) / denom
+        val y = horiz.slope * x + horiz.intercept
+        return NormPoint(x * invW, y * invH).clamped()
+    }
+
+    private fun morphologicalClose(src: FloatArray, width: Int, height: Int, radius: Int): FloatArray =
+        erodeSeparable(dilateSeparable(src, width, height, radius), width, height, radius)
+
+    private fun morphologicalOpen(src: FloatArray, width: Int, height: Int, radius: Int): FloatArray =
+        dilateSeparable(erodeSeparable(src, width, height, radius), width, height, radius)
+
+    private fun dilateSeparable(src: FloatArray, width: Int, height: Int, radius: Int): FloatArray {
+        val tmp = FloatArray(src.size)
+        val out = FloatArray(src.size)
+        for (y in 0 until height) {
+            val row = y * width
+            for (x in 0 until width) {
+                var m = src[row + x]
+                val x0 = max(0, x - radius)
+                val x1 = min(width - 1, x + radius)
+                for (kx in x0..x1) {
+                    val v = src[row + kx]
+                    if (v > m) m = v
+                }
+                tmp[row + x] = m
+            }
+        }
+        for (y in 0 until height) {
+            val row = y * width
+            val y0 = max(0, y - radius)
+            val y1 = min(height - 1, y + radius)
+            for (x in 0 until width) {
+                var m = tmp[row + x]
+                for (ky in y0..y1) {
+                    val v = tmp[ky * width + x]
+                    if (v > m) m = v
+                }
+                out[row + x] = m
+            }
+        }
+        return out
+    }
+
+    private fun erodeSeparable(src: FloatArray, width: Int, height: Int, radius: Int): FloatArray {
+        val tmp = FloatArray(src.size)
+        val out = FloatArray(src.size)
+        for (y in 0 until height) {
+            val row = y * width
+            for (x in 0 until width) {
+                var m = src[row + x]
+                val x0 = max(0, x - radius)
+                val x1 = min(width - 1, x + radius)
+                for (kx in x0..x1) {
+                    val v = src[row + kx]
+                    if (v < m) m = v
+                }
+                tmp[row + x] = m
+            }
+        }
+        for (y in 0 until height) {
+            val row = y * width
+            val y0 = max(0, y - radius)
+            val y1 = min(height - 1, y + radius)
+            for (x in 0 until width) {
+                var m = tmp[row + x]
+                for (ky in y0..y1) {
+                    val v = tmp[ky * width + x]
+                    if (v < m) m = v
+                }
+                out[row + x] = m
+            }
+        }
+        return out
     }
 }
 
 /**
  * Stroke-weight-preserving Soft Grayscale illumination leveling (pure Kotlin, JVM-testable).
  *
- * Unlike destructive binary thresholding (which crushes anti-aliased edges and collapses bold vs.
- * regular and italic stroke weights), this filter estimates a smooth coarse background illumination
- * surface, gently levels uneven desk-lamp/shadow falloff, and applies a smooth tone curve so VLMs
- * keep crisp typographic emphasis intact.
+ * Estimates a smooth 20×20 background illumination surface using an 80th-percentile 64-bin
+ * histogram per tile to level uneven shadows, watermarks, and back-page bleed-through cleanly
+ * while preserving full 8-bit anti-aliased stroke weight and italic gradations.
  */
 object SoftGrayscaleFilter {
 
-    private const val GRID_SIZE = 16
-    private const val TARGET_PAPER_LUMA = 242f
+    private const val GRID_SIZE = 20
+    private const val TARGET_PAPER_LUMA = 244f
+    private const val HIST_BINS = 64
 
     /**
      * Converts packed ARGB pixels into leveled Soft Grayscale ARGB pixels without binary cutoff.
@@ -321,10 +696,11 @@ object SoftGrayscaleFilter {
             luma[i] = 0.299f * r + 0.587f * g + 0.114f * b
         }
 
-        // Build coarse local paper-brightness grid using upper-percentile sampling per tile.
+        // Build coarse local paper-brightness grid using 80th-percentile histogram estimation.
         val gw = min(GRID_SIZE, max(2, width / 16))
         val gh = min(GRID_SIZE, max(2, height / 16))
         val bgGrid = FloatArray(gw * gh)
+        val hist = IntArray(HIST_BINS)
 
         for (gy in 0 until gh) {
             val y0 = (gy * height) / gh
@@ -332,27 +708,37 @@ object SoftGrayscaleFilter {
             for (gx in 0 until gw) {
                 val x0 = (gx * width) / gw
                 val x1 = ((gx + 1) * width) / gw
-                var maxTile = 0f
-                var sumTile = 0f
+                hist.fill(0)
                 var count = 0
-                val stepY = max(1, (y1 - y0) / 12)
-                val stepX = max(1, (x1 - x0) / 12)
+                val stepY = max(1, (y1 - y0) / 14)
+                val stepX = max(1, (x1 - x0) / 14)
                 var y = y0
                 while (y < y1) {
                     val row = y * width
                     var x = x0
                     while (x < x1) {
-                        val v = luma[row + x]
-                        if (v > maxTile) maxTile = v
-                        sumTile += v
+                        val bin = ((luma[row + x] / 255f) * (HIST_BINS - 1)).roundToInt().coerceIn(0, HIST_BINS - 1)
+                        hist[bin]++
                         count++
                         x += stepX
                     }
                     y += stepY
                 }
-                val meanTile = if (count > 0) sumTile / count else TARGET_PAPER_LUMA
-                // Blend bright paper peak with mean so dark margins do not blow out noise.
-                val estBg = (maxTile * 0.72f + meanTile * 0.28f).coerceIn(110f, 255f)
+                val estBg = if (count > 0) {
+                    val target = (count * 0.80f).roundToInt().coerceAtLeast(1)
+                    var accum = 0
+                    var p80Bin = HIST_BINS - 1
+                    for (b in 0 until HIST_BINS) {
+                        accum += hist[b]
+                        if (accum >= target) {
+                            p80Bin = b
+                            break
+                        }
+                    }
+                    ((p80Bin.toFloat() / (HIST_BINS - 1).toFloat()) * 255f).coerceIn(110f, 255f)
+                } else {
+                    TARGET_PAPER_LUMA
+                }
                 bgGrid[gy * gw + gx] = estBg
             }
         }
@@ -414,8 +800,14 @@ class DocumentPreprocessor {
     /**
      * Detects the dominant document quad in [source] and returns normalized [QuadPoints].
      */
-    fun detectDocumentQuad(source: Bitmap): QuadPoints {
-        val workingMax = 256
+    fun detectDocumentQuad(source: Bitmap): QuadPoints =
+        detectDocumentQuadWithConfidence(source).quad
+
+    /**
+     * Detects the dominant document quad in [source] along with consensus confidence and lock state.
+     */
+    fun detectDocumentQuadWithConfidence(source: Bitmap): QuadDetectionResult {
+        val workingMax = 192
         val scaled = capResolution(source, workingMax)
         val w = scaled.width
         val h = scaled.height
@@ -433,7 +825,18 @@ class DocumentPreprocessor {
             val b = Color.blue(c)
             gray[i] = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
         }
-        return QuadGeometry.detectQuadFromLuminance(gray, w, h)
+        return QuadGeometry.detectQuadWithConfidence(gray, w, h)
+    }
+
+    /**
+     * Rotates [source] clockwise by [degrees] (normalized mod 360). Returns [source] unchanged
+     * when the normalized angle is 0°.
+     */
+    fun rotateBitmap(source: Bitmap, degrees: Int): Bitmap {
+        val normalized = ((degrees % 360) + 360) % 360
+        if (normalized == 0) return source
+        val matrix = Matrix().apply { postRotate(normalized.toFloat()) }
+        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
     /**

@@ -43,6 +43,37 @@ class DbNetPostProcessorTest {
         assertEquals(0.55f, sorted[2].left, 1e-4f)
     }
 
+    @Test
+    fun sortReadingOrder_readsThreeColumnPaperWithHeaderAndFooterInColumnOrder() {
+        val header = NormalizedRect(0.08f, 0.03f, 0.92f, 0.09f)
+        val footer = NormalizedRect(0.20f, 0.91f, 0.80f, 0.95f)
+
+        val col1 = listOf(
+            NormalizedRect(0.06f, 0.16f, 0.30f, 0.21f),
+            NormalizedRect(0.06f, 0.26f, 0.30f, 0.31f),
+            NormalizedRect(0.06f, 0.36f, 0.30f, 0.41f),
+        )
+        val col2 = listOf(
+            NormalizedRect(0.37f, 0.16f, 0.61f, 0.21f),
+            NormalizedRect(0.37f, 0.26f, 0.61f, 0.31f),
+            NormalizedRect(0.37f, 0.36f, 0.61f, 0.41f),
+        )
+        val col3 = listOf(
+            NormalizedRect(0.68f, 0.16f, 0.92f, 0.21f),
+            NormalizedRect(0.68f, 0.26f, 0.92f, 0.31f),
+            NormalizedRect(0.68f, 0.36f, 0.92f, 0.41f),
+        )
+
+        // Interleave deliberately to verify XY-Cut separates header -> col1 -> col2 -> col3 -> footer.
+        val scrambled = listOf(
+            col3[2], footer, col1[1], col2[0], header, col3[0], col1[2], col2[2], col1[0], col3[1], col2[1],
+        )
+
+        val sorted = DbNetPostProcessor.sortReadingOrder(scrambled)
+        val expected = listOf(header) + col1 + col2 + col3 + listOf(footer)
+        assertEquals(expected, sorted)
+    }
+
     private fun fillRect(
         map: FloatArray,
         width: Int,

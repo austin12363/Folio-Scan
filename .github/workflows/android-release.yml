@@ -40,6 +40,26 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Install Android SDK CMake 3.22.1 and NDK 27
+        shell: bash
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.22.1" "ndk;27.2.12479018" >/dev/null
+          ls -la "$ANDROID_HOME/cmake" "$ANDROID_HOME/ndk"
+
+      - name: Cache llama.cpp checkout
+        id: cache-llama
+        uses: actions/cache@v4
+        with:
+          path: third_party/llama.cpp
+          key: llama-cpp-6a72ead8115d17ffe8d37bd32d49cd1135548f96
+
+      - name: Fetch pinned llama.cpp
+        if: steps.cache-llama.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          chmod +x scripts/fetch_llama_cpp.sh
+          ./scripts/fetch_llama_cpp.sh
+
       - name: Compute version metadata
         id: version
         shell: bash
@@ -109,6 +129,10 @@ jobs:
         shell: bash
         run: |
           APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if ! unzip -l "$APK_SRC" | grep -q "lib/arm64-v8a/libfolioscan_llama.so"; then
+            echo "::error::Missing native library lib/arm64-v8a/libfolioscan_llama.so in release APK."
+            exit 1
+          fi
           BUILD_TOOLS="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n1)"
           "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" verify --print-certs "$APK_SRC"
 

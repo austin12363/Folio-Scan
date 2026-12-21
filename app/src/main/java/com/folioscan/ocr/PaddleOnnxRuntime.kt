@@ -510,7 +510,7 @@ class PaddleOnnxRuntime(
                 normTop = box.top,
                 normRight = box.right,
                 normBottom = box.bottom,
-                paddingFraction = 0.008f,
+                paddingFraction = 0f,
                 maxEdgePx = maxCropResolutionPx,
             )
 
@@ -653,11 +653,18 @@ class PaddleOnnxRuntime(
                 bottom = paraBuffer.maxOf { it.rect.bottom },
             ).clamped()
             val hasBold = paraBuffer.any { it.inkDensity > medianInk * 1.28f }
-            val text = paraBuffer.joinToString(" ") { line ->
-                if (line.inkDensity > medianInk * 1.28f && paraBuffer.size > 1) {
-                    "**${line.text}**"
-                } else {
-                    line.text
+            val text = buildString {
+                for ((i, line) in paraBuffer.withIndex()) {
+                    val formatted = if (line.inkDensity > medianInk * 1.28f && paraBuffer.size > 1) {
+                        "**${line.text}**"
+                    } else {
+                        line.text
+                    }
+                    if (i > 0) {
+                        val startsStructured = STRUCTURED_LINE_REGEX.containsMatchIn(line.text.trimStart())
+                        append(if (startsStructured) "\n" else " ")
+                    }
+                    append(formatted)
                 }
             }
             val avgConf = paraBuffer.map { it.confidence }.average().toFloat()
@@ -701,7 +708,9 @@ class PaddleOnnxRuntime(
                 val prev = paraBuffer.last()
                 val verticalGap = line.rect.top - prev.rect.bottom
                 val sameLine = abs(line.rect.top - prev.rect.top) < medianHeight * 0.5f
-                if (!sameLine && verticalGap > medianHeight * 1.4f) {
+                val columnJumpUp = line.rect.top < prev.rect.top - medianHeight * 2.0f
+                val columnJumpHoriz = abs(line.rect.left - prev.rect.left) > 0.22f && !sameLine
+                if (columnJumpUp || columnJumpHoriz || (!sameLine && verticalGap > medianHeight * 1.4f)) {
                     flushParagraph()
                 }
             }
@@ -859,11 +868,13 @@ class PaddleOnnxRuntime(
 
     companion object {
         const val DOCLAYOUT_INPUT_SIDE = 800
-        const val OCR_DET_INPUT_SIDE = 960
+        const val OCR_DET_INPUT_SIDE = 1280
         const val CLS_INPUT_W = 160
         const val CLS_INPUT_H = 80
         const val REC_INPUT_H = 48
         const val REC_MAX_WIDTH = 1600
         const val TABLE_INPUT_SIDE = 488
+
+        private val STRUCTURED_LINE_REGEX = Regex("^(\\d+\\.\\s|[A-D]\\.\\s)")
     }
 }

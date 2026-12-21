@@ -39,6 +39,7 @@ import com.folioscan.ui.components.ProofPlateCanvas
 import com.folioscan.ui.components.ProofPlateNavBar
 import com.folioscan.ui.components.rememberReducedMotion
 import com.folioscan.ui.screens.CompareScreen
+import com.folioscan.ui.screens.CropScreen
 import com.folioscan.ui.screens.ExportBottomSheet
 import com.folioscan.ui.screens.LibraryScreen
 import com.folioscan.ui.screens.ModelsScreen
@@ -54,6 +55,7 @@ enum class FolioScanRoute {
     SETUP,
     LIBRARY,
     SCAN,
+    CROP,
     PROCESSING,
     COMPARE,
     MODELS,
@@ -350,9 +352,39 @@ fun FolioScanApp(
         return
     }
 
+    // Interactive full-screen 4-corner Crop & Adjust screen (no bottom nav bar)
+    if (state.currentRoute == FolioScanRoute.CROP) {
+        ProofPlateCanvas(modifier = modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                CropScreen(
+                    sourceBitmap = viewModel.pendingCropBitmap,
+                    quad = state.pendingCropQuad,
+                    isDetecting = state.isDetectingCropQuad,
+                    softGrayscale = state.softGrayscale,
+                    activeModelToken = state.activeModel.token,
+                    cropRevision = state.cropRevision,
+                    onQuadChange = viewModel::updateCropQuad,
+                    onAutoDetect = viewModel::autoDetectCropQuad,
+                    onResetFull = viewModel::resetCropQuadFull,
+                    onRotate90 = viewModel::rotatePendingCropBitmap,
+                    onToggleGrayscale = viewModel::toggleGrayscale,
+                    onRetake = viewModel::cancelCrop,
+                    onConfirmCrop = viewModel::confirmCropAndExtract,
+                )
+                ProofPlateSnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 14.dp, vertical = 18.dp),
+                )
+            }
+        }
+        return
+    }
+
     val navDestination = when (state.currentRoute) {
         FolioScanRoute.LIBRARY, FolioScanRoute.SETUP -> ProofNavDestination.LIBRARY
-        FolioScanRoute.SCAN, FolioScanRoute.PROCESSING -> ProofNavDestination.SCAN
+        FolioScanRoute.SCAN, FolioScanRoute.CROP, FolioScanRoute.PROCESSING -> ProofNavDestination.SCAN
         FolioScanRoute.COMPARE -> ProofNavDestination.COMPARE
         FolioScanRoute.MODELS -> ProofNavDestination.MODELS
     }
@@ -372,7 +404,7 @@ fun FolioScanApp(
                     ),
             ) {
                 when (state.currentRoute) {
-                    FolioScanRoute.SETUP, FolioScanRoute.LIBRARY -> LibraryScreen(
+                    FolioScanRoute.SETUP, FolioScanRoute.CROP, FolioScanRoute.LIBRARY -> LibraryScreen(
                         docs = state.docs,
                         activeModel = state.activeModel,
                         searchQuery = state.searchQuery,
@@ -399,8 +431,12 @@ fun FolioScanApp(
                         cameraModeEnabled = true,
                         onRequestCameraPermission = onRequestCameraPermission,
                         onImportImage = onImportImage,
-                        onBitmapCaptured = { bitmap ->
-                            viewModel.captureOrImportBitmap(bitmap, sourceLabel = "Camera Scan")
+                        onBitmapCaptured = { bitmap, lockedQuad ->
+                            viewModel.stageImageForCrop(
+                                bitmap = bitmap,
+                                initialQuad = lockedQuad,
+                                sourceLabel = "Camera Scan",
+                            )
                         },
                         onOpenModels = { viewModel.navigateTo(FolioScanRoute.MODELS) },
                         onSwapModel = viewModel::swapCameraModel,
@@ -597,9 +633,28 @@ fun FolioScanApp(
             return@ProofPlateCanvas
         }
 
+        if (currentRoute == FolioScanRoute.CROP) {
+            CropScreen(
+                sourceBitmap = null,
+                quad = com.folioscan.imaging.QuadPoints.defaultInset(),
+                isDetecting = false,
+                softGrayscale = softGrayscale,
+                activeModelToken = activeModel.token,
+                cropRevision = 0,
+                onQuadChange = {},
+                onAutoDetect = {},
+                onResetFull = {},
+                onRotate90 = {},
+                onToggleGrayscale = { softGrayscale = !softGrayscale },
+                onRetake = { currentRoute = FolioScanRoute.SCAN },
+                onConfirmCrop = { currentRoute = FolioScanRoute.PROCESSING },
+            )
+            return@ProofPlateCanvas
+        }
+
         val navDestination = when (currentRoute) {
             FolioScanRoute.LIBRARY, FolioScanRoute.SETUP -> ProofNavDestination.LIBRARY
-            FolioScanRoute.SCAN, FolioScanRoute.PROCESSING -> ProofNavDestination.SCAN
+            FolioScanRoute.SCAN, FolioScanRoute.CROP, FolioScanRoute.PROCESSING -> ProofNavDestination.SCAN
             FolioScanRoute.COMPARE -> ProofNavDestination.COMPARE
             FolioScanRoute.MODELS -> ProofNavDestination.MODELS
         }
@@ -612,7 +667,7 @@ fun FolioScanApp(
                     .windowInsetsPadding(WindowInsets.statusBars),
             ) {
                 when (currentRoute) {
-                    FolioScanRoute.SETUP, FolioScanRoute.LIBRARY -> LibraryScreen(
+                    FolioScanRoute.SETUP, FolioScanRoute.CROP, FolioScanRoute.LIBRARY -> LibraryScreen(
                         docs = FolioScanSampleData.docs,
                         activeModel = activeModel,
                         searchQuery = searchQuery,
