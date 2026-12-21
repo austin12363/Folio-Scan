@@ -43,7 +43,9 @@ jobs:
       - name: Install Android SDK CMake 3.22.1 and NDK 27
         shell: bash
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.22.1" "ndk;27.2.12479018" >/dev/null
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$SDKMGR" --licenses >/dev/null
+          "$SDKMGR" "cmake;3.22.1" "ndk;27.2.12479018" >/dev/null
           ls -la "$ANDROID_HOME/cmake" "$ANDROID_HOME/ndk"
 
       - name: Cache llama.cpp checkout
