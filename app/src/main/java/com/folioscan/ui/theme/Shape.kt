@@ -4,15 +4,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Shapes
 import androidx.compose.ui.unit.dp
 
-// Sharp architectural plate geometry for actions, plates, and sheets.
-// Circular / pill shapes stay reserved for the LOCAL PROOF seal and Material 3 nav indicator.
 val FolioScanShapes = Shapes(
-    extraSmall = RoundedCornerShape(0.dp),
-    small = RoundedCornerShape(0.dp),
-    medium = RoundedCornerShape(0.dp),
-    large = RoundedCornerShape(0.dp),
-    extraLarge = RoundedCornerShape(0.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
-val SealShape = RoundedCornerShape(percent = 50)
-val NavIndicatorShape = RoundedCornerShape(percent = 50)
+val PillShape = RoundedCornerShape(percent = 50)

@@ -17,6 +17,10 @@ enum class ExportFormat(
         extension = "md",
         mimeType = "text/markdown",
     ),
+    JSON(
+        extension = "json",
+        mimeType = "application/json",
+    ),
 }
 
 /**
@@ -27,6 +31,8 @@ enum class ExportRegionType {
     PARAGRAPH,
     TABLE,
     EQUATION,
+    CHART,
+    SEAL,
     FIGURE,
 }
 
@@ -45,6 +51,9 @@ data class ExportRegion(
     val isHeaderOrFooter: Boolean = false,
     val isDisplayEquation: Boolean = true,
     val verified: Boolean = true,
+    val pageIndex: Int = 0,
+    val bbox: List<Float>? = null,
+    val confidence: Float = 1f,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -59,7 +68,10 @@ data class ExportRegion(
             imageMimeType == other.imageMimeType &&
             isHeaderOrFooter == other.isHeaderOrFooter &&
             isDisplayEquation == other.isDisplayEquation &&
-            verified == other.verified
+            verified == other.verified &&
+            pageIndex == other.pageIndex &&
+            bbox == other.bbox &&
+            confidence == other.confidence
     }
 
     override fun hashCode(): Int {
@@ -74,6 +86,9 @@ data class ExportRegion(
         result = 31 * result + isHeaderOrFooter.hashCode()
         result = 31 * result + isDisplayEquation.hashCode()
         result = 31 * result + verified.hashCode()
+        result = 31 * result + pageIndex
+        result = 31 * result + (bbox?.hashCode() ?: 0)
+        result = 31 * result + confidence.hashCode()
         return result
     }
 }

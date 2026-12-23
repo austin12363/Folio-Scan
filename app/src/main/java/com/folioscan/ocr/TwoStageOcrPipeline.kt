@@ -16,7 +16,7 @@ import kotlin.math.min
 
 /**
  * Pure-Kotlin projection-profile layout segmenter (JVM-testable fallback when
- * `pp_doclayout.onnx` is not downloaded on device).
+ * `pp_doclayout_v4.onnx` is not downloaded on device).
  */
 object ProjectionProfileSegmenter {
 
@@ -171,20 +171,14 @@ object ProjectionProfileSegmenter {
             )
 
             val label = when (type) {
-                OcrRegionType.HEADING -> "Heading (H1)"
-                OcrRegionType.TABLE -> "Merged Table"
-                OcrRegionType.EQUATION -> "LaTeX Equation"
+                OcrRegionType.HEADING -> "Heading"
+                OcrRegionType.TABLE -> "Table"
+                OcrRegionType.EQUATION -> "Formula"
+                OcrRegionType.CHART -> "Chart"
+                OcrRegionType.SEAL -> "Seal"
                 OcrRegionType.EMPHASIS -> "Bold / Italic"
-                OcrRegionType.FIGURE -> "Figure Plate"
-                OcrRegionType.TEXT -> "Body Text"
-            }
-
-            val confidence = when (type) {
-                OcrRegionType.TABLE -> if (horizRuleCount >= 2 && vertRuleCount >= 2) 0.96f else 0.89f
-                OcrRegionType.HEADING -> 0.95f
-                OcrRegionType.EQUATION -> 0.86f
-                OcrRegionType.EMPHASIS, OcrRegionType.TEXT -> 0.94f
-                OcrRegionType.FIGURE -> 0.88f
+                OcrRegionType.FIGURE -> "Figure"
+                OcrRegionType.TEXT -> "Text"
             }
 
             val rect = NormalizedRect(
@@ -201,7 +195,7 @@ object ProjectionProfileSegmenter {
                     label = label,
                     type = type,
                     rect = rect,
-                    confidence = confidence,
+                    confidence = 0.90f,
                 ),
             )
         }
@@ -236,7 +230,7 @@ object ProjectionProfileSegmenter {
         if (avgInk > 0.42f && heightFrac >= 0.18f) {
             return OcrRegionType.FIGURE
         }
-        return if (index <= 1) OcrRegionType.EMPHASIS else OcrRegionType.TEXT
+        return OcrRegionType.TEXT
     }
 
     private fun fullPageFallback(confidence: Float = 0.70f): DetectedRegion = DetectedRegion(
@@ -250,39 +244,30 @@ object ProjectionProfileSegmenter {
 }
 
 /**
- * FolioScan's offline 3-tier **PaddleOCR** pipeline:
- * 1. `pp_ocr_v5` -> [PaddleOnnxRuntime.runPpOcrV5] (`det -> cls -> rec`, ONNX Runtime Mobile)
- * 2. `pp_structure_v3` -> [PaddleOnnxRuntime.runPpStructureV3] (`PP-DocLayout -> SLANet-Plus + PP-FormulaNet + PP-OCRv5`)
- * 3. `paddle_ocr_vl` -> Stage 1 layout (`PP-DocLayout` ONNX if installed, else [ProjectionProfileSegmenter])
- *    -> Stage 2 native-resolution crops dispatched to [LlamaJniBridge] with official PaddleOCR-VL prompts:
- *    `<__media__>OCR:`, `<__media__>Table Recognition:`, `<__media__>Formula Recognition:`.
+ * FolioScan v2.0 exclusive **PaddleOCR-VL-1.8 + PP-DocLayoutV4** offline pipeline:
+ * - `AUTO`: Stage 1 `PP-DocLayoutV4` ONNX (D²RO reading order, with `ProjectionProfileSegmenter`
+ *   fallback) -> Stage 2 per-region skewed-quad rectification + `LlamaJniBridge` VLM prompt dispatch
+ *   + specialized post-processors (`OtslToHtmlConverter`, `FormulaFormatter`, `ChartOutputFormatter`,
+ *   `SpottingOutputParser`).
+ * - Direct modes (`OCR`, `TABLE`, `FORMULA`, `CHART`, `SEAL`, `SPOTTING`): sends the full cropped
+ *   page directly with that official prompt.
+ * - `reRunSingleRegion`: re-executes one cropped region with a chosen task mode from `DocumentScreen`.
  */
 class TwoStageOcrPipeline(
     private val modelDownloadManager: ModelDownloadManager,
     private val preprocessor: DocumentPreprocessor = DocumentPreprocessor(),
     private val scanRepository: ScanRepository? = null,
-    private val onnxRuntime: PaddleOnnxRuntime = PaddleOnnxRuntime(preprocessor),
+    private val onnxRuntime: PaddleOnnxRuntime = PaddleOnnxRuntime(),
 ) : OcrEngine {
 
     private val cancelled = AtomicBoolean(false)
 
     override fun checkStatus(modelId: String): OcrEngineStatus {
-        return when (modelId) {
-            ModelCatalog.MODEL_ID_PP_OCR_V5,
-            ModelCatalog.MODEL_ID_PP_STRUCTURE_V3,
-            -> if (modelDownloadManager.isModelInstalled(modelId)) {
+        return when {
+            !LlamaJniBridge.isLibraryLoaded || !LlamaJniBridge.isLlamaCppLinked() ->
+                OcrEngineStatus.NATIVE_LIB_UNAVAILABLE
+            modelDownloadManager.isModelInstalled(ModelCatalog.MODEL_ID_PADDLE_VL_1_8) ->
                 OcrEngineStatus.READY
-            } else {
-                OcrEngineStatus.MODEL_WEIGHTS_MISSING
-            }
-
-            ModelCatalog.MODEL_ID_PADDLE_VL -> when {
-                !LlamaJniBridge.isLibraryLoaded || !LlamaJniBridge.isLlamaCppLinked() ->
-                    OcrEngineStatus.NATIVE_LIB_UNAVAILABLE
-                modelDownloadManager.isModelInstalled(modelId) -> OcrEngineStatus.READY
-                else -> OcrEngineStatus.MODEL_WEIGHTS_MISSING
-            }
-
             else -> OcrEngineStatus.MODEL_WEIGHTS_MISSING
         }
     }
@@ -299,8 +284,7 @@ class TwoStageOcrPipeline(
     ): OcrResult = withContext(Dispatchers.Default) {
         cancelled.set(false)
         val startMs = System.currentTimeMillis()
-        val modelSpec = ModelCatalog.findById(options.modelId)
-            ?: ModelCatalog.requireById(ModelCatalog.MODEL_ID_PP_OCR_V5)
+        val modelSpec = ModelCatalog.defaultModel
         val engineToken = modelSpec.token
         val initialStatus = checkStatus(modelSpec.id)
 
@@ -309,7 +293,7 @@ class TwoStageOcrPipeline(
                 stage = OcrStage.PREPROCESSING,
                 currentRegionIndex = 0,
                 totalRegions = 0,
-                activeLabel = "Dewarp & Soft Grayscale",
+                activeLabel = "Dewarp & Enhance",
                 progressFraction = 0.08f,
                 message = "Leveling illumination & capping edge at ${options.maxCropResolutionPx}px",
                 engineToken = engineToken,
@@ -327,19 +311,14 @@ class TwoStageOcrPipeline(
         val pageBitmap = preprocessed.bitmap
         val processedPath = scanRepository?.saveBitmap(
             documentId = options.documentId,
-            fileName = "plate_processed.jpg",
+            fileName = "page_${options.pageIndex}.jpg",
             bitmap = pageBitmap,
         )
 
-        val result = when (modelSpec.id) {
-            ModelCatalog.MODEL_ID_PP_OCR_V5 ->
-                runOnnxPpOcrV5(pageBitmap, options, engineToken, onProgress)
-
-            ModelCatalog.MODEL_ID_PP_STRUCTURE_V3 ->
-                runOnnxPpStructureV3(pageBitmap, options, engineToken, onProgress)
-
-            else ->
-                runPaddleOcrVl(pageBitmap, options, engineToken, initialStatus, onProgress)
+        val result = if (options.taskMode != PaddleVlTaskMode.AUTO) {
+            runDirectTaskMode(pageBitmap, options, engineToken, initialStatus, onProgress)
+        } else {
+            runAutoTwoStage(pageBitmap, options, engineToken, initialStatus, onProgress)
         }
 
         if (pageBitmap !== sourceBitmap) {
@@ -369,159 +348,101 @@ class TwoStageOcrPipeline(
         )
     }
 
-    private fun deriveSuggestedTitle(regions: List<ExtractedRegion>): String? {
-        val heading = regions.firstOrNull { it.type == OcrRegionType.HEADING && it.rawText.isNotBlank() }?.rawText
-        val candidate = heading
-            ?: regions.firstOrNull {
-                val t = it.rawText.trim()
-                t.isNotEmpty() && !t.startsWith("<!--") && !t.startsWith("<table")
-            }?.rawText
-            ?: return null
-        val cleaned = candidate
-            .removePrefix("#")
-            .replace(Regex("[*_`]+"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        return cleaned.takeIf { it.isNotEmpty() }?.take(60)
+    /**
+     * Re-runs a single region crop with an explicit [taskMode] from `DocumentScreen`.
+     * Returns `(formattedRawText, usedNativeInference)`.
+     */
+    suspend fun reRunSingleRegion(
+        cropBitmap: Bitmap,
+        taskMode: PaddleVlTaskMode,
+        options: OcrRunOptions,
+    ): Pair<String, Boolean> = withContext(Dispatchers.Default) {
+        val effectiveMode = if (taskMode == PaddleVlTaskMode.AUTO) PaddleVlTaskMode.OCR else taskMode
+        val installed = modelDownloadManager.installedFiles(ModelCatalog.MODEL_ID_PADDLE_VL_1_8)
+        val ggufFile = installed?.ggufFile
+        val mmprojFile = installed?.mmprojFile
+
+        if (ggufFile == null || mmprojFile == null || !LlamaJniBridge.isLlamaCppLinked()) {
+            return@withContext ("PaddleOCR-VL-1.8 weights not downloaded yet. Open Settings to download (987 MB)." to false)
+        }
+
+        val pixels = IntArray(cropBitmap.width * cropBitmap.height)
+        cropBitmap.getPixels(pixels, 0, cropBitmap.width, 0, 0, cropBitmap.width, cropBitmap.height)
+        when (
+            val outcome = LlamaJniBridge.inferRegion(
+                modelFile = ggufFile,
+                mmprojFile = mmprojFile,
+                argbPixels = pixels,
+                width = cropBitmap.width,
+                height = cropBitmap.height,
+                prompt = effectiveMode.prompt,
+                useVulkan = false,
+                nThreads = options.nThreads,
+                nCtx = options.nCtx,
+            )
+        ) {
+            is NativeInferenceResult.Success -> formatOutput(outcome.text, effectiveMode) to true
+            is NativeInferenceResult.Unavailable -> outcome.reason to false
+            is NativeInferenceResult.Error -> "Inference error: ${outcome.reason}" to false
+        }
     }
 
-    private fun runOnnxPpOcrV5(
+    private suspend fun runDirectTaskMode(
         pageBitmap: Bitmap,
         options: OcrRunOptions,
         engineToken: String,
+        initialStatus: OcrEngineStatus,
         onProgress: (OcrProgress) -> Unit,
     ): OcrResult {
+        val mode = options.taskMode
         onProgress(
             OcrProgress(
-                stage = OcrStage.LAYOUT_DETECTION,
-                currentRegionIndex = 0,
-                totalRegions = 0,
-                activeLabel = "PP-OCRv5 DBNet",
-                progressFraction = 0.20f,
-                message = "Running ONNX Mobile text detection (det -> cls -> rec)",
+                stage = OcrStage.REGION_OCR,
+                currentRegionIndex = 1,
+                totalRegions = 1,
+                activeLabel = mode.label,
+                progressFraction = 0.50f,
+                message = "Running PaddleOCR-VL-1.8 · ${mode.label}",
                 engineToken = engineToken,
-                status = checkStatus(ModelCatalog.MODEL_ID_PP_OCR_V5),
+                status = initialStatus,
             ),
         )
         checkCancelled()
 
-        val installed = modelDownloadManager.installedFiles(ModelCatalog.MODEL_ID_PP_OCR_V5)
-        return when (
-            val outcome = onnxRuntime.runPpOcrV5(pageBitmap, installed, options) { idx, total, label ->
-                val frac = 0.25f + (idx.toFloat() / total.toFloat()) * 0.65f
-                onProgress(
-                    OcrProgress(
-                        stage = OcrStage.REGION_OCR,
-                        currentRegionIndex = idx,
-                        totalRegions = total,
-                        activeLabel = label,
-                        progressFraction = frac,
-                        message = "PP-OCRv5 rec $idx/$total · $label",
-                        engineToken = engineToken,
-                        status = OcrEngineStatus.READY,
-                    ),
-                )
-            }
-        ) {
-            is OnnxInferenceResult.Success -> OcrResult(
-                documentId = options.documentId,
-                modelToken = engineToken,
-                regions = outcome.value,
-                rawMarkdown = outcome.value.joinToString("\n\n") { it.rawText },
-                dpi = options.dpi,
-                elapsedMs = 1L,
-                status = OcrEngineStatus.READY,
-                usedNativeInference = true,
-                statusMessage = "PP-OCRv5 Mobile ONNX completed (${outcome.value.size} regions).",
-            )
-
-            is OnnxInferenceResult.Unavailable -> buildOfflineFallbackResult(
-                pageBitmap = pageBitmap,
-                options = options,
-                engineToken = engineToken,
-                status = outcome.status,
-                reason = outcome.reason,
-            )
-
-            is OnnxInferenceResult.Error -> buildOfflineFallbackResult(
-                pageBitmap = pageBitmap,
-                options = options,
-                engineToken = engineToken,
-                status = OcrEngineStatus.MODEL_LOAD_FAILED,
-                reason = outcome.reason,
-            )
+        val (rawText, usedNative) = reRunSingleRegion(pageBitmap, mode, options)
+        val regionType = when (mode) {
+            PaddleVlTaskMode.TABLE -> OcrRegionType.TABLE
+            PaddleVlTaskMode.FORMULA -> OcrRegionType.EQUATION
+            PaddleVlTaskMode.CHART -> OcrRegionType.CHART
+            PaddleVlTaskMode.SEAL -> OcrRegionType.SEAL
+            else -> OcrRegionType.TEXT
         }
-    }
-
-    private fun runOnnxPpStructureV3(
-        pageBitmap: Bitmap,
-        options: OcrRunOptions,
-        engineToken: String,
-        onProgress: (OcrProgress) -> Unit,
-    ): OcrResult {
-        onProgress(
-            OcrProgress(
-                stage = OcrStage.LAYOUT_DETECTION,
-                currentRegionIndex = 0,
-                totalRegions = 0,
-                activeLabel = "PP-DocLayout ONNX",
-                progressFraction = 0.20f,
-                message = "Running PP-StructureV3 (layout + SLANet-Plus + PP-FormulaNet)",
-                engineToken = engineToken,
-                status = checkStatus(ModelCatalog.MODEL_ID_PP_STRUCTURE_V3),
-            ),
+        val region = ExtractedRegion(
+            index = 0,
+            code = "01",
+            label = mode.label,
+            type = regionType,
+            rect = NormalizedRect(0.0f, 0.0f, 1.0f, 1.0f),
+            rawText = rawText,
+            confidence = if (usedNative) 0.94f else 0f,
+            verified = usedNative,
+            taskMode = mode,
+            pageIndex = options.pageIndex,
         )
-        checkCancelled()
-
-        val installed = modelDownloadManager.installedFiles(ModelCatalog.MODEL_ID_PP_STRUCTURE_V3)
-        return when (
-            val outcome = onnxRuntime.runPpStructureV3(pageBitmap, installed, options) { idx, total, label ->
-                val frac = 0.25f + (idx.toFloat() / total.toFloat()) * 0.65f
-                onProgress(
-                    OcrProgress(
-                        stage = OcrStage.REGION_OCR,
-                        currentRegionIndex = idx,
-                        totalRegions = total,
-                        activeLabel = label,
-                        progressFraction = frac,
-                        message = "PP-StructureV3 $idx/$total · $label",
-                        engineToken = engineToken,
-                        status = OcrEngineStatus.READY,
-                    ),
-                )
-            }
-        ) {
-            is OnnxInferenceResult.Success -> OcrResult(
-                documentId = options.documentId,
-                modelToken = engineToken,
-                regions = outcome.value,
-                rawMarkdown = outcome.value.joinToString("\n\n") { it.rawText },
-                dpi = options.dpi,
-                elapsedMs = 1L,
-                status = OcrEngineStatus.READY,
-                usedNativeInference = true,
-                statusMessage = "PP-StructureV3 ONNX completed (${outcome.value.size} regions).",
-            )
-
-            is OnnxInferenceResult.Unavailable -> buildOfflineFallbackResult(
-                pageBitmap = pageBitmap,
-                options = options,
-                engineToken = engineToken,
-                status = outcome.status,
-                reason = outcome.reason,
-            )
-
-            is OnnxInferenceResult.Error -> buildOfflineFallbackResult(
-                pageBitmap = pageBitmap,
-                options = options,
-                engineToken = engineToken,
-                status = OcrEngineStatus.MODEL_LOAD_FAILED,
-                reason = outcome.reason,
-            )
-        }
+        return OcrResult(
+            documentId = options.documentId,
+            modelToken = engineToken,
+            regions = listOf(region),
+            rawMarkdown = rawText,
+            dpi = options.dpi,
+            elapsedMs = 1L,
+            status = if (usedNative) OcrEngineStatus.READY else initialStatus,
+            usedNativeInference = usedNative,
+            statusMessage = if (usedNative) "Complete (${mode.label})" else rawText,
+        )
     }
 
-    private suspend fun runPaddleOcrVl(
+    private suspend fun runAutoTwoStage(
         pageBitmap: Bitmap,
         options: OcrRunOptions,
         engineToken: String,
@@ -529,14 +450,14 @@ class TwoStageOcrPipeline(
         onProgress: (OcrProgress) -> Unit,
     ): OcrResult {
         val docLayoutFile = modelDownloadManager.findArtifactFile(
-            ModelCatalog.MODEL_ID_PP_STRUCTURE_V3,
-            ModelCatalog.FILE_PP_DOCLAYOUT,
+            ModelCatalog.MODEL_ID_PADDLE_VL_1_8,
+            ModelCatalog.FILE_PP_DOCLAYOUT_V4,
         )
         val docLayoutYml = modelDownloadManager.findArtifactFile(
-            ModelCatalog.MODEL_ID_PP_STRUCTURE_V3,
-            ModelCatalog.FILE_PP_DOCLAYOUT_YML,
+            ModelCatalog.MODEL_ID_PADDLE_VL_1_8,
+            ModelCatalog.FILE_PP_DOCLAYOUT_V4_YML,
         )
-        val layoutLabel = if (docLayoutFile != null) "PP-DocLayout ONNX" else "Projection Layout"
+        val layoutLabel = if (docLayoutFile != null) "PP-DocLayoutV4" else "Projection Layout"
 
         onProgress(
             OcrProgress(
@@ -544,39 +465,46 @@ class TwoStageOcrPipeline(
                 currentRegionIndex = 0,
                 totalRegions = 0,
                 activeLabel = layoutLabel,
-                progressFraction = 0.22f,
-                message = "Stage 1: $layoutLabel splitting heading, text, table & formula boxes",
+                progressFraction = 0.20f,
+                message = "Analyzing layout with $layoutLabel",
                 engineToken = engineToken,
                 status = initialStatus,
             ),
         )
         checkCancelled()
 
-        val detectedRegions = when (val onnx = onnxRuntime.detectLayoutRegions(pageBitmap, docLayoutFile, docLayoutYml, options.nThreads)) {
+        val detectedRegions = when (
+            val onnx = onnxRuntime.detectLayoutRegions(
+                bitmap = pageBitmap,
+                docLayoutFile = docLayoutFile,
+                docLayoutYmlFile = docLayoutYml,
+                nThreads = options.nThreads,
+            )
+        ) {
             is OnnxInferenceResult.Success -> onnx.value.ifEmpty { detectRegionsProjectionProfile(pageBitmap) }
             else -> detectRegionsProjectionProfile(pageBitmap)
         }
         val total = detectedRegions.size.coerceAtLeast(1)
 
-        val installedFiles = modelDownloadManager.installedFiles(ModelCatalog.MODEL_ID_PADDLE_VL)
-        val ggufFile = installedFiles?.ggufFile
-        val mmprojFile = installedFiles?.mmprojFile
+        val installed = modelDownloadManager.installedFiles(ModelCatalog.MODEL_ID_PADDLE_VL_1_8)
+        val ggufFile = installed?.ggufFile
+        val mmprojFile = installed?.mmprojFile
 
-        val extractedRegions = mutableListOf<ExtractedRegion>()
+        val extracted = mutableListOf<ExtractedRegion>()
         var usedNativeAny = false
         var finalStatus = initialStatus
         var statusMessage = when (initialStatus) {
-            OcrEngineStatus.READY -> "PaddleOCR-VL-1.6 offline inference completed."
+            OcrEngineStatus.READY -> "Parsed ${detectedRegions.size} regions with $engineToken"
             OcrEngineStatus.NATIVE_LIB_UNAVAILABLE ->
-                "Layout detected offline (${detectedRegions.size} blocks via $layoutLabel). Build native llama.cpp bridge to run $engineToken."
+                "Detected ${detectedRegions.size} regions ($layoutLabel). Native llama.cpp unavailable."
             OcrEngineStatus.MODEL_WEIGHTS_MISSING ->
-                "Layout detected offline (${detectedRegions.size} blocks via $layoutLabel). Download $engineToken weights in Models tab."
-            else -> "Layout detected offline (${detectedRegions.size} blocks)."
+                "Detected ${detectedRegions.size} regions ($layoutLabel). Download PaddleOCR-VL-1.8 in Settings."
+            else -> "Detected ${detectedRegions.size} regions."
         }
 
         for ((idx, region) in detectedRegions.withIndex()) {
             checkCancelled()
-            val progressFraction = 0.25f + (idx.toFloat() / total.toFloat()) * 0.65f
+            val progressFraction = 0.24f + (idx.toFloat() / total.toFloat()) * 0.68f
             onProgress(
                 OcrProgress(
                     stage = OcrStage.REGION_OCR,
@@ -584,24 +512,34 @@ class TwoStageOcrPipeline(
                     totalRegions = total,
                     activeLabel = region.label,
                     progressFraction = progressFraction,
-                    message = "Stage 2: ${region.code} · ${region.label}",
+                    message = "Reading ${region.label} (${idx + 1}/$total)",
                     engineToken = engineToken,
                     status = finalStatus,
                 ),
             )
 
-            val crop = preprocessor.cropNormalizedRegion(
-                source = pageBitmap,
-                normLeft = region.rect.left,
-                normTop = region.rect.top,
-                normRight = region.rect.right,
-                normBottom = region.rect.bottom,
-                maxEdgePx = options.maxCropResolutionPx,
-            )
-            val cropPath = if (options.saveRegionCrops && scanRepository != null) {
+            // Rectify skewed quad crops when PP-DocLayoutV4 supplied a 4-corner quad.
+            val crop = if (region.quad != null && region.quad.isConvex() && region.quad.area() >= 0.002f) {
+                preprocessor.dewarpPerspective(pageBitmap, region.quad, options.maxCropResolutionPx)
+            } else {
+                preprocessor.cropNormalizedRegion(
+                    source = pageBitmap,
+                    normLeft = region.rect.left,
+                    normTop = region.rect.top,
+                    normRight = region.rect.right,
+                    normBottom = region.rect.bottom,
+                    maxEdgePx = options.maxCropResolutionPx,
+                )
+            }
+
+            val shouldSaveCrop = options.saveRegionCrops ||
+                region.type == OcrRegionType.FIGURE ||
+                region.type == OcrRegionType.CHART ||
+                region.type == OcrRegionType.SEAL
+            val cropPath = if (shouldSaveCrop && scanRepository != null) {
                 scanRepository.saveBitmap(
                     documentId = options.documentId,
-                    fileName = "region_${region.code}.png",
+                    fileName = "p${options.pageIndex}_region_${region.code}.png",
                     bitmap = crop,
                     format = Bitmap.CompressFormat.PNG,
                     quality = 100,
@@ -610,13 +548,19 @@ class TwoStageOcrPipeline(
                 null
             }
 
+            val taskMode = taskModeForRegionType(region.type)
+            val skipVlm = region.type == OcrRegionType.FIGURE ||
+                (region.type == OcrRegionType.CHART && !options.recognizeCharts) ||
+                (region.type == OcrRegionType.SEAL && !options.recognizeSeals)
+
             val rawText: String
             val verified: Boolean
-
-            if (ggufFile != null && mmprojFile != null && LlamaJniBridge.isLlamaCppLinked()) {
+            if (skipVlm) {
+                rawText = if (cropPath != null) "![${region.label}]($cropPath)" else "[${region.label}]"
+                verified = true
+            } else if (ggufFile != null && mmprojFile != null && LlamaJniBridge.isLlamaCppLinked()) {
                 val pixels = IntArray(crop.width * crop.height)
                 crop.getPixels(pixels, 0, crop.width, 0, 0, crop.width, crop.height)
-                val prompt = paddleOcrVlPrompt(region.type)
                 when (
                     val result = LlamaJniBridge.inferRegion(
                         modelFile = ggufFile,
@@ -624,33 +568,38 @@ class TwoStageOcrPipeline(
                         argbPixels = pixels,
                         width = crop.width,
                         height = crop.height,
-                        prompt = prompt,
-                        useVulkan = options.useVulkan,
+                        prompt = taskMode.prompt,
+                        useVulkan = false,
                         nThreads = options.nThreads,
                         nCtx = options.nCtx,
                     )
                 ) {
                     is NativeInferenceResult.Success -> {
-                        rawText = result.text
-                        verified = region.confidence >= 0.90f
+                        val formatted = formatOutput(result.text, taskMode)
+                        rawText = if (region.type == OcrRegionType.HEADING && !formatted.startsWith("#")) {
+                            "# $formatted"
+                        } else {
+                            formatted
+                        }
+                        verified = region.confidence >= 0.85f && rawText.isNotBlank()
                         usedNativeAny = true
                         finalStatus = OcrEngineStatus.READY
                     }
                     is NativeInferenceResult.Unavailable -> {
-                        rawText = formatOfflinePlaceholder(region, engineToken, result.reason)
+                        rawText = statusMessage
                         verified = false
                         finalStatus = result.status
                         statusMessage = result.reason
                     }
                     is NativeInferenceResult.Error -> {
-                        rawText = formatOfflinePlaceholder(region, engineToken, result.reason)
+                        rawText = "Error: ${result.reason}"
                         verified = false
                         finalStatus = OcrEngineStatus.MODEL_LOAD_FAILED
                         statusMessage = result.reason
                     }
                 }
             } else {
-                rawText = formatOfflinePlaceholder(region, engineToken, statusMessage)
+                rawText = "<!-- Region ${region.code} (${region.label}) awaiting $engineToken -->"
                 verified = false
             }
 
@@ -658,9 +607,9 @@ class TwoStageOcrPipeline(
                 crop.recycle()
             }
 
-            extractedRegions.add(
+            extracted.add(
                 ExtractedRegion(
-                    index = region.index,
+                    index = idx,
                     code = region.code,
                     label = region.label,
                     type = region.type,
@@ -669,6 +618,8 @@ class TwoStageOcrPipeline(
                     confidence = region.confidence,
                     verified = verified,
                     cropImagePath = cropPath,
+                    taskMode = taskMode,
+                    pageIndex = options.pageIndex,
                 ),
             )
         }
@@ -678,9 +629,9 @@ class TwoStageOcrPipeline(
                 stage = OcrStage.ASSEMBLING,
                 currentRegionIndex = total,
                 totalRegions = total,
-                activeLabel = "Assembling Markdown",
-                progressFraction = 0.95f,
-                message = "Combining ${extractedRegions.size} regions into offline plate draft",
+                activeLabel = "Assembling",
+                progressFraction = 0.96f,
+                message = "Saving ${extracted.size} regions",
                 engineToken = engineToken,
                 status = finalStatus,
             ),
@@ -689,8 +640,8 @@ class TwoStageOcrPipeline(
         return OcrResult(
             documentId = options.documentId,
             modelToken = engineToken,
-            regions = extractedRegions,
-            rawMarkdown = extractedRegions.joinToString("\n\n") { it.rawText },
+            regions = extracted,
+            rawMarkdown = extracted.joinToString("\n\n") { it.rawText },
             dpi = options.dpi,
             elapsedMs = 1L,
             status = finalStatus,
@@ -699,37 +650,15 @@ class TwoStageOcrPipeline(
         )
     }
 
-    private fun buildOfflineFallbackResult(
-        pageBitmap: Bitmap,
-        options: OcrRunOptions,
-        engineToken: String,
-        status: OcrEngineStatus,
-        reason: String,
-    ): OcrResult {
-        val detected = detectRegionsProjectionProfile(pageBitmap)
-        val regions = detected.map { region ->
-            ExtractedRegion(
-                index = region.index,
-                code = region.code,
-                label = region.label,
-                type = region.type,
-                rect = region.rect,
-                rawText = formatOfflinePlaceholder(region, engineToken, reason),
-                confidence = region.confidence,
-                verified = false,
-            )
-        }
-        return OcrResult(
-            documentId = options.documentId,
-            modelToken = engineToken,
-            regions = regions,
-            rawMarkdown = regions.joinToString("\n\n") { it.rawText },
-            dpi = options.dpi,
-            elapsedMs = 1L,
-            status = status,
-            usedNativeInference = false,
-            statusMessage = reason,
-        )
+    private fun formatOutput(raw: String, mode: PaddleVlTaskMode): String = when (mode) {
+        PaddleVlTaskMode.TABLE -> OtslToHtmlConverter.convert(raw)
+        PaddleVlTaskMode.FORMULA -> FormulaFormatter.format(raw, isDisplay = true)
+        PaddleVlTaskMode.CHART -> ChartOutputFormatter.format(raw)
+        PaddleVlTaskMode.SPOTTING -> SpottingOutputParser.parse(raw).plainText
+        PaddleVlTaskMode.SEAL,
+        PaddleVlTaskMode.OCR,
+        PaddleVlTaskMode.AUTO,
+        -> raw.trim()
     }
 
     private fun detectRegionsProjectionProfile(pageBitmap: Bitmap): List<DetectedRegion> {
@@ -738,9 +667,7 @@ class TwoStageOcrPipeline(
         val h = working.height
         val pixels = IntArray(w * h)
         working.getPixels(pixels, 0, w, 0, 0, w, h)
-        if (working !== pageBitmap) {
-            working.recycle()
-        }
+        if (working !== pageBitmap) working.recycle()
         val gray = FloatArray(w * h)
         for (i in pixels.indices) {
             val c = pixels[i]
@@ -749,11 +676,21 @@ class TwoStageOcrPipeline(
         return ProjectionProfileSegmenter.segment(gray, w, h)
     }
 
-    private fun formatOfflinePlaceholder(
-        region: DetectedRegion,
-        engineToken: String,
-        reason: String,
-    ): String = "<!-- Region ${region.code} (${region.label}) detected offline; $engineToken pending: $reason -->"
+    private fun deriveSuggestedTitle(regions: List<ExtractedRegion>): String? {
+        val heading = regions.firstOrNull { it.type == OcrRegionType.HEADING && it.rawText.isNotBlank() }?.rawText
+        val candidate = heading
+            ?: regions.firstOrNull {
+                val t = it.rawText.trim()
+                t.isNotEmpty() && !t.startsWith("<!--") && !t.startsWith("<table") && !t.startsWith("![")
+            }?.rawText
+            ?: return null
+        val cleaned = candidate
+            .removePrefix("#")
+            .replace(Regex("[*_`]+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return cleaned.takeIf { it.isNotEmpty() }?.take(60)
+    }
 
     private fun checkCancelled() {
         if (cancelled.get()) {
@@ -765,18 +702,18 @@ class TwoStageOcrPipeline(
         const val PROMPT_PADDLE_OCR = "<__media__>OCR:"
         const val PROMPT_PADDLE_TABLE = "<__media__>Table Recognition:"
         const val PROMPT_PADDLE_FORMULA = "<__media__>Formula Recognition:"
+        const val PROMPT_PADDLE_CHART = "<__media__>Chart Recognition:"
+        const val PROMPT_PADDLE_SEAL = "<__media__>Seal Recognition:"
+        const val PROMPT_PADDLE_SPOTTING = "<__media__>Spotting:"
 
-        /**
-         * Official PaddleOCR-VL-1.6 region-scoped multimodal prompt tokens.
-         */
-        fun paddleOcrVlPrompt(type: OcrRegionType): String = when (type) {
-            OcrRegionType.TABLE -> PROMPT_PADDLE_TABLE
-            OcrRegionType.EQUATION -> PROMPT_PADDLE_FORMULA
-            OcrRegionType.HEADING,
-            OcrRegionType.EMPHASIS,
-            OcrRegionType.TEXT,
-            OcrRegionType.FIGURE,
-            -> PROMPT_PADDLE_OCR
+        fun taskModeForRegionType(type: OcrRegionType): PaddleVlTaskMode = when (type) {
+            OcrRegionType.TABLE -> PaddleVlTaskMode.TABLE
+            OcrRegionType.EQUATION -> PaddleVlTaskMode.FORMULA
+            OcrRegionType.CHART -> PaddleVlTaskMode.CHART
+            OcrRegionType.SEAL -> PaddleVlTaskMode.SEAL
+            else -> PaddleVlTaskMode.OCR
         }
+
+        fun paddleOcrVlPrompt(type: OcrRegionType): String = taskModeForRegionType(type).prompt
     }
 }

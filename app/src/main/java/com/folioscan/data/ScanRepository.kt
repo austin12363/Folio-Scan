@@ -191,6 +191,259 @@ class ScanRepository(
         )
     }
 
+    /**
+     * Inserts a new queued placeholder document into Room so the Library queue card appears
+     * immediately while `:ocr` processes the page in the background.
+     */
+    suspend fun insertPendingDocument(
+        documentId: String,
+        title: String,
+        sourceImagePath: String,
+        taskMode: String,
+        modelToken: String = ModelCatalog.defaultModel.token,
+        dpi: Int = 300,
+    ): ScanDocumentEntity {
+        val now = System.currentTimeMillis()
+        val plateLabel = nextPlateLabel()
+        val entity = ScanDocumentEntity(
+            id = documentId,
+            plateLabel = plateLabel,
+            title = title.ifBlank { "New Scan" },
+            pageCount = 1,
+            metaSummary = "Queued · $taskMode",
+            categoriesCsv = "All",
+            thumbKind = "MIXED",
+            isVerifiedPass = false,
+            sourceImagePath = sourceImagePath,
+            processedImagePath = sourceImagePath,
+            modelToken = modelToken,
+            dpi = dpi,
+            rawMarkdown = "",
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            processingStatus = ScanDocumentEntity.STATUS_QUEUED,
+            progressPercent = 0,
+            progressMessage = "Waiting in queue…",
+            taskMode = taskMode,
+            pageImagePathsJson = ScanDocumentEntity.encodePagePaths(listOf(sourceImagePath)),
+        )
+        dao.upsertDocument(entity)
+        return entity
+    }
+
+    suspend fun updateProcessingProgress(
+        documentId: String,
+        status: String,
+        progressPercent: Int,
+        progressMessage: String,
+    ) {
+        dao.updateProcessingProgress(
+            documentId = documentId,
+            status = status,
+            progressPercent = progressPercent.coerceIn(0, 100),
+            progressMessage = progressMessage,
+            updatedAtEpochMs = System.currentTimeMillis(),
+        )
+    }
+
+    suspend fun completeDocumentWithRegions(
+        documentId: String,
+        regions: List<ScanRegionEntity>,
+        rawMarkdown: String,
+        modelToken: String,
+        dpi: Int,
+        processedImagePath: String? = null,
+        suggestedTitle: String? = null,
+        statusMessage: String = "Complete",
+    ) {
+        val existing = dao.getDocumentById(documentId) ?: return
+        val hasTable = regions.any { it.type == "TABLE" }
+        val hasEq = regions.any { it.type == "EQUATION" }
+        val hasChart = regions.any { it.type == "CHART" }
+        val hasSeal = regions.any { it.type == "SEAL" }
+        val allVerified = regions.isNotEmpty() && regions.all { it.verified }
+        val categories = buildSet {
+            add("All")
+            if (hasTable) add("Tables")
+            if (hasEq) add("LaTeX")
+            if (hasChart) add("Charts")
+            if (hasSeal) add("Seals")
+            if (allVerified) add("Verified")
+        }
+        val nextPaths = buildList {
+            if (!processedImagePath.isNullOrBlank()) add(processedImagePath)
+            else existing.pageImagePaths.forEach { add(it) }
+        }
+        val resolvedTitle = if (!suggestedTitle.isNullOrBlank() &&
+            (existing.title.startsWith("Scan ") || existing.title == "New Scan" || existing.title == "Scanned Plate" || existing.title == "Imported Scan")
+        ) {
+            suggestedTitle
+        } else {
+            existing.title
+        }
+        val summaryParts = buildList {
+            add("1 pg")
+            if (hasTable) add("Table")
+            if (hasEq) add("Math")
+            if (hasChart) add("Chart")
+            if (hasSeal) add("Seal")
+        }
+        val updated = existing.copy(
+            title = resolvedTitle,
+            pageCount = nextPaths.size.coerceAtLeast(1),
+            metaSummary = summaryParts.joinToString(" · "),
+            categoriesCsv = ScanDocumentEntity.encodeCategories(categories),
+            thumbKind = when {
+                hasTable -> "TABLE"
+                hasEq -> "MATH"
+                else -> "MIXED"
+            },
+            isVerifiedPass = allVerified,
+            processedImagePath = processedImagePath ?: existing.processedImagePath,
+            modelToken = modelToken,
+            dpi = dpi,
+            rawMarkdown = rawMarkdown,
+            processingStatus = ScanDocumentEntity.STATUS_READY,
+            progressPercent = 100,
+            progressMessage = statusMessage,
+            pageImagePathsJson = ScanDocumentEntity.encodePagePaths(nextPaths),
+            updatedAtEpochMs = System.currentTimeMillis(),
+        )
+        dao.replaceDocumentAndRegions(updated, regions)
+    }
+
+    /**
+     * Appends a newly scanned page's regions to an existing document, optionally running
+     * multi-page table/paragraph reconstruction across pages.
+     */
+    suspend fun appendPageRegionsAndReconstruct(
+        documentId: String,
+        newPageRegions: List<com.folioscan.ocr.ExtractedRegion>,
+        newPageImagePath: String?,
+        modelToken: String,
+        dpi: Int,
+        mergeMultiPage: Boolean = true,
+        statusMessage: String = "Page added",
+    ) {
+        val existing = dao.getDocumentById(documentId) ?: return
+        val existingEntities = dao.getRegions(documentId)
+        val existingPages = existingEntities
+            .groupBy { it.pageIndex }
+            .toSortedMap()
+            .values
+            .map { pageList ->
+                pageList.map { r ->
+                    com.folioscan.ocr.ExtractedRegion(
+                        index = r.regionIndex,
+                        code = r.code,
+                        label = r.label,
+                        type = runCatching { com.folioscan.ocr.OcrRegionType.valueOf(r.type) }
+                            .getOrDefault(com.folioscan.ocr.OcrRegionType.TEXT),
+                        rect = com.folioscan.ocr.NormalizedRect(r.normLeft, r.normTop, r.normRight, r.normBottom),
+                        rawText = r.rawText,
+                        confidence = r.confidence,
+                        verified = r.verified,
+                        cropImagePath = r.cropImagePath,
+                        taskMode = com.folioscan.ocr.PaddleVlTaskMode.fromName(r.taskMode),
+                        pageIndex = r.pageIndex,
+                    )
+                }
+            }
+
+        val nextPageIdx = (existingEntities.maxOfOrNull { it.pageIndex } ?: -1) + 1
+        val indexedNewPage = newPageRegions.map { it.copy(pageIndex = nextPageIdx) }
+        val reconstructed = com.folioscan.ocr.MultiPageReconstructor.reconstruct(
+            pages = existingPages + listOf(indexedNewPage),
+            mergeTables = mergeMultiPage,
+            mergeParagraphs = mergeMultiPage,
+        )
+
+        val entities = reconstructed.map { r ->
+            ScanRegionEntity(
+                documentId = documentId,
+                regionIndex = r.index,
+                code = r.code,
+                label = r.label,
+                type = r.type.name,
+                normLeft = r.rect.left,
+                normTop = r.rect.top,
+                normRight = r.rect.right,
+                normBottom = r.rect.bottom,
+                rawText = r.rawText,
+                confidence = r.confidence,
+                verified = r.verified,
+                cropImagePath = r.cropImagePath,
+                pageIndex = r.pageIndex,
+                taskMode = r.taskMode.name,
+            )
+        }
+
+        val paths = existing.pageImagePaths.toMutableList()
+        if (!newPageImagePath.isNullOrBlank()) {
+            paths.add(newPageImagePath)
+        }
+        val hasTable = entities.any { it.type == "TABLE" }
+        val hasEq = entities.any { it.type == "EQUATION" }
+        val hasChart = entities.any { it.type == "CHART" }
+        val hasSeal = entities.any { it.type == "SEAL" }
+        val categories = buildSet {
+            add("All")
+            if (hasTable) add("Tables")
+            if (hasEq) add("LaTeX")
+            if (hasChart) add("Charts")
+            if (hasSeal) add("Seals")
+            if (entities.isNotEmpty() && entities.all { it.verified }) add("Verified")
+        }
+        val updated = existing.copy(
+            pageCount = paths.size.coerceAtLeast(nextPageIdx + 1),
+            metaSummary = "${paths.size.coerceAtLeast(nextPageIdx + 1)} pg" +
+                (if (hasTable) " · Table" else "") +
+                (if (hasEq) " · Math" else "") +
+                (if (hasChart) " · Chart" else "") +
+                (if (hasSeal) " · Seal" else ""),
+            categoriesCsv = ScanDocumentEntity.encodeCategories(categories),
+            modelToken = modelToken,
+            dpi = dpi,
+            rawMarkdown = entities.joinToString("\n\n") { it.rawText },
+            processingStatus = ScanDocumentEntity.STATUS_READY,
+            progressPercent = 100,
+            progressMessage = statusMessage,
+            pageImagePathsJson = ScanDocumentEntity.encodePagePaths(paths),
+            updatedAtEpochMs = System.currentTimeMillis(),
+        )
+        dao.replaceDocumentAndRegions(updated, entities)
+    }
+
+    suspend fun updateSingleRegionResult(
+        documentId: String,
+        regionIndex: Int,
+        newRawText: String,
+        taskMode: String,
+        verified: Boolean,
+    ) {
+        dao.updateSingleRegionResult(documentId, regionIndex, newRawText, taskMode, verified)
+        val updatedRegions = dao.getRegions(documentId)
+        val recomputed = updatedRegions.joinToString("\n\n") { it.rawText }
+        dao.updateDocumentMarkdown(
+            documentId = documentId,
+            rawMarkdown = recomputed,
+            updatedAtEpochMs = System.currentTimeMillis(),
+        )
+    }
+
+    suspend fun markDocumentFailed(
+        documentId: String,
+        errorMessage: String,
+    ) {
+        dao.updateProcessingProgress(
+            documentId = documentId,
+            status = ScanDocumentEntity.STATUS_FAILED,
+            progressPercent = 0,
+            progressMessage = errorMessage.ifBlank { "Scan failed" },
+            updatedAtEpochMs = System.currentTimeMillis(),
+        )
+    }
+
     suspend fun deleteDocument(documentId: String) {
         dao.deleteDocumentById(documentId)
         withContext(Dispatchers.IO) {
@@ -222,8 +475,8 @@ class ScanRepository(
         if (dao.countDocuments() > 0) return false
 
         val now = System.currentTimeMillis()
-        val paddleVlToken = ModelCatalog.requireById(ModelCatalog.MODEL_ID_PADDLE_VL).token
-        val ppStructToken = ModelCatalog.requireById(ModelCatalog.MODEL_ID_PP_STRUCTURE_V3).token
+        val paddleVlToken = ModelCatalog.defaultModel.token
+        val ppStructToken = ModelCatalog.defaultModel.token
 
         val thermoDoc = ScanDocumentEntity(
             id = "thermo",

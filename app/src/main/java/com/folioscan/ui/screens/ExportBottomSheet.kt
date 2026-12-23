@@ -1,8 +1,7 @@
 package com.folioscan.ui.screens
 
 import android.content.res.Configuration
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,38 +10,39 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.folioscan.ui.ExportConfirmation
 import com.folioscan.ui.ExportFormat
 import com.folioscan.ui.ExportOptions
-import com.folioscan.ui.FolioScanSampleData
+import com.folioscan.ui.FolioSampleData
 import com.folioscan.ui.ScanDoc
-import com.folioscan.ui.components.HairlineDivider
-import com.folioscan.ui.components.ProofCloseIcon
-import com.folioscan.ui.components.ProofPlateCanvas
-import com.folioscan.ui.components.ProofPlateIconButton
-import com.folioscan.ui.components.ProofPlateOutlineButton
-import com.folioscan.ui.components.ProofPlatePrimaryButton
+import com.folioscan.ui.components.SoftDivider
+import com.folioscan.ui.components.StatusBanner
+import com.folioscan.ui.components.StatusTone
 import com.folioscan.ui.theme.FolioScanTheme
 import com.folioscan.ui.theme.FolioScanTokens
 
@@ -50,7 +50,6 @@ import com.folioscan.ui.theme.FolioScanTokens
 @Composable
 fun ExportBottomSheet(
     doc: ScanDoc,
-    activeModelToken: String,
     format: ExportFormat,
     options: ExportOptions,
     isExporting: Boolean,
@@ -67,16 +66,12 @@ fun ExportBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        contentColor = MaterialTheme.colorScheme.onBackground,
-        tonalElevation = 0.dp,
-        dragHandle = null,
         modifier = modifier,
     ) {
         ExportBottomSheetContent(
             doc = doc,
-            activeModelToken = activeModelToken,
             format = format,
             options = options,
             isExporting = isExporting,
@@ -93,7 +88,6 @@ fun ExportBottomSheet(
 @Composable
 internal fun ExportBottomSheetContent(
     doc: ScanDoc,
-    activeModelToken: String,
     format: ExportFormat,
     options: ExportOptions,
     isExporting: Boolean,
@@ -107,171 +101,148 @@ internal fun ExportBottomSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-            .windowInsetsPadding(WindowInsets.navigationBars),
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        HairlineDivider(color = MaterialTheme.colorScheme.onBackground)
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Export Offline Softcopy",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "${doc.plate} · ${doc.pages} PAGES · $activeModelToken",
-                        style = FolioScanTokens.mono.tokenBar,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                ProofPlateIconButton(
-                    contentDescription = "Close export sheet",
-                    onClick = onDismiss,
-                ) {
-                    ProofCloseIcon(
-                        tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Export document",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${doc.title} · ${doc.pages} page${if (doc.pages == 1) "" else "s"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close")
+            }
+        }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            HairlineDivider()
-
-            // Format selector cards (.DOCX / .MD)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ExportFormat.entries.forEach { item ->
-                    val selected = item == format
-                    val bg = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-                    val border = if (selected) MaterialTheme.colorScheme.primary else FolioScanTokens.colors.hairline
-                    val titleInk = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onBackground
-                    val subInk = if (selected) {
-                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ExportFormat.entries.forEach { item ->
+                val selected = item == format
+                Surface(
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    },
+                    shape = MaterialTheme.shapes.small,
+                    border = if (selected) {
+                        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                    } else {
+                        BorderStroke(1.dp, FolioScanTokens.colors.divider)
+                    },
+                    onClick = { onSelectFormat(item) },
+                    modifier = Modifier.weight(1f),
+                ) {
                     Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 56.dp)
-                            .background(bg)
-                            .border(1.dp, border)
-                            .clickable { onSelectFormat(item) }
-                            .semantics { role = Role.Button }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
                             text = item.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = titleInk,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = item.description,
+                            text = item.shortDesc,
                             style = MaterialTheme.typography.labelSmall,
-                            color = subInk,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
                         )
                     }
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            HairlineDivider()
+        SoftDivider()
 
-            // Export fidelity switches
-            ExportOptionRow(
-                label = "Editable Word Equations (OMML)",
+        Column {
+            ExportSwitchRow(
+                label = "Editable Word equations (OMML)",
                 checked = options.embedOmml,
                 onCheckedChange = { onToggleOption(options.copy(embedOmml = it)) },
             )
-            HairlineDivider()
-            ExportOptionRow(
-                label = "Preserve Merged Table Spans",
+            ExportSwitchRow(
+                label = "Preserve merged table spans",
                 checked = options.preserveSpans,
                 onCheckedChange = { onToggleOption(options.copy(preserveSpans = it)) },
             )
-            HairlineDivider()
-            ExportOptionRow(
-                label = "Embed Cropped Figures",
+            ExportSwitchRow(
+                label = "Embed cropped figures & seals",
                 checked = options.embedFigures,
                 onCheckedChange = { onToggleOption(options.copy(embedFigures = it)) },
             )
-            HairlineDivider()
-            ExportOptionRow(
-                label = "Strip Running Headers & Footers",
+            ExportSwitchRow(
+                label = "Strip running headers & footers",
                 checked = options.stripHeaders,
                 onCheckedChange = { onToggleOption(options.copy(stripHeaders = it)) },
             )
-            HairlineDivider()
+        }
 
-            if (confirmation != null) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(
+        if (confirmation != null) {
+            StatusBanner(
+                message = "Saved ${confirmation.filePath} (${confirmation.fileSizeKb} KB)",
+                tone = StatusTone.SUCCESS,
+            )
+            if (onShare != null) {
+                OutlinedButton(
+                    onClick = onShare,
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(FolioScanTokens.colors.verifiedContainer)
-                        .border(1.dp, FolioScanTokens.colors.verifiedInk)
-                        .padding(10.dp),
+                        .height(48.dp),
                 ) {
-                    Text(
-                        text = "SAVED LOCALLY (${confirmation.fileSizeKb} KB · 0 B UPLOADED)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = FolioScanTokens.colors.verifiedInk,
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = confirmation.filePath,
-                        style = FolioScanTokens.mono.tokenBar,
-                        color = FolioScanTokens.colors.verifiedInk,
-                    )
-                    if (onShare != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        ProofPlateOutlineButton(
-                            text = "Share File",
-                            onClick = onShare,
-                            borderColor = FolioScanTokens.colors.verifiedInk,
-                            contentColor = FolioScanTokens.colors.verifiedInk,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Share file")
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(14.dp))
-            ProofPlatePrimaryButton(
-                text = when {
-                    isExporting && format == ExportFormat.DOCX -> "Building OOXML..."
-                    isExporting -> "Writing Markdown..."
-                    else -> "Generate Offline File"
+        Button(
+            onClick = onRunExport,
+            enabled = !isExporting,
+            shape = MaterialTheme.shapes.small,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+        ) {
+            Text(
+                when {
+                    isExporting -> "Exporting ${format.label}..."
+                    else -> "Export ${format.label}"
                 },
-                enabled = !isExporting,
-                onClick = onRunExport,
-                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
 }
 
 @Composable
-private fun ExportOptionRow(
+private fun ExportSwitchRow(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -279,29 +250,18 @@ private fun ExportOptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .padding(vertical = 4.dp),
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.background,
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                checkedBorderColor = MaterialTheme.colorScheme.primary,
-                uncheckedThumbColor = MaterialTheme.colorScheme.primary,
-                uncheckedTrackColor = Color.Transparent,
-                uncheckedBorderColor = MaterialTheme.colorScheme.primary,
-            ),
-        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -315,22 +275,20 @@ private fun ExportOptionRow(
 @Composable
 private fun ExportBottomSheetPreview() {
     FolioScanTheme {
-        ProofPlateCanvas(modifier = Modifier.fillMaxWidth()) {
-            ExportBottomSheetContent(
-                doc = FolioScanSampleData.docs.first(),
-                activeModelToken = "PADDLE-VL-1.6",
-                format = ExportFormat.DOCX,
-                options = ExportOptions(),
-                isExporting = false,
-                confirmation = ExportConfirmation(
-                    fileSizeKb = 184,
-                    filePath = "/Documents/FolioScan/thermodynamics_lab_report.docx",
-                ),
-                onDismiss = {},
-                onSelectFormat = {},
-                onToggleOption = {},
-                onRunExport = {},
-            )
-        }
+        ExportBottomSheetContent(
+            doc = FolioSampleData.docs.first(),
+            format = ExportFormat.DOCX,
+            options = ExportOptions(),
+            isExporting = false,
+            confirmation = ExportConfirmation(
+                fileSizeKb = 42,
+                filePath = "Documents/FolioScan/physics_notes.docx",
+            ),
+            onDismiss = {},
+            onSelectFormat = {},
+            onToggleOption = {},
+            onRunExport = {},
+            onShare = {},
+        )
     }
 }

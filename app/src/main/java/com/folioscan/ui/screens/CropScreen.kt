@@ -4,9 +4,8 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +18,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,43 +53,33 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.folioscan.imaging.NormPoint
 import com.folioscan.imaging.QuadPoints
-import com.folioscan.ui.components.HairlineDivider
-import com.folioscan.ui.components.ProofPlateCanvas
-import com.folioscan.ui.components.ProofPlateOutlineButton
-import com.folioscan.ui.components.ProofPlatePrimaryButton
-import com.folioscan.ui.components.ProofSealBadge
-import com.folioscan.ui.components.SealBadgeTone
+import com.folioscan.ocr.PaddleVlTaskMode
 import com.folioscan.ui.theme.FolioScanTheme
 import com.folioscan.ui.theme.FolioScanTokens
+import com.folioscan.ui.theme.PillShape
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * Interactive darkroom 4-corner document Crop & Perspective Adjust screen.
- * Includes even-odd exterior dimming, convex drag constraints, and a 96dp zoomed corner
- * magnifier loupe (2.2x) rendered in the opposite top corner while dragging a handle.
- */
 @Composable
 fun CropScreen(
     sourceBitmap: Bitmap?,
     quad: QuadPoints,
     isDetecting: Boolean,
     softGrayscale: Boolean,
-    activeModelToken: String,
+    selectedTaskMode: PaddleVlTaskMode,
+    isAddingPage: Boolean,
     cropRevision: Int,
     onQuadChange: (QuadPoints) -> Unit,
+    onSelectTaskMode: (PaddleVlTaskMode) -> Unit,
     onAutoDetect: () -> Unit,
     onResetFull: () -> Unit,
     onRotate90: () -> Unit,
@@ -90,7 +93,6 @@ fun CropScreen(
     val quadActive = FolioScanTokens.colors.viewfinderQuadActive
     val quadLocked = FolioScanTokens.colors.viewfinderQuadLocked
     val exteriorDim = MaterialTheme.colorScheme.scrim.copy(alpha = 0.50f)
-    val sealContainer = FolioScanTokens.colors.sealContainer
 
     val imageBitmap = remember(sourceBitmap, cropRevision) {
         sourceBitmap?.asImageBitmap()
@@ -98,8 +100,6 @@ fun CropScreen(
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var activeCornerIndex by remember { mutableStateOf<Int?>(null) }
-
-    // Keep latest quad in a ref-like remember wrapper for smooth drag gesture callbacks
     var workingQuad by remember(quad, cropRevision) { mutableStateOf(quad) }
 
     Column(
@@ -107,46 +107,42 @@ fun CropScreen(
             .fillMaxSize()
             .background(vfBg),
     ) {
-        // Darkroom header
+        // Darkroom top bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Adjust Crop",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = vfInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (isDetecting) {
-                        "DETECTING PAGE EDGES..."
-                    } else {
-                        "DRAG CORNERS · $activeModelToken"
-                    },
-                    style = FolioScanTokens.mono.tokenBar,
-                    color = vfInk.copy(alpha = 0.78f),
+            IconButton(onClick = onRetake) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowBack,
+                    contentDescription = "Cancel crop",
+                    tint = vfInk,
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            ProofSealBadge(
-                label = if (softGrayscale) "SOFT GRAY" else "COLOR",
-                tone = if (softGrayscale) SealBadgeTone.SEAL else SealBadgeTone.CAUTION,
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isAddingPage) "Adjust new page" else "Adjust crop",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = vfInk,
+                )
+                Text(
+                    text = if (isDetecting) "Finding page edges..." else "Drag corners to refine",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = vfInk.copy(alpha = 0.72f),
+                )
+            }
         }
 
-        // Interactive Canvas (ContentScale.Fit bitmap + quad + draggable handles + loupe)
+        // Interactive 4-corner Canvas with 2.2x zoomed corner magnifier loupe
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Canvas(
@@ -154,7 +150,7 @@ fun CropScreen(
                     .fillMaxSize()
                     .onSizeChanged { canvasSize = it }
                     .semantics {
-                        contentDescription = "Interactive 4-corner document crop canvas"
+                        contentDescription = "Interactive four-corner document crop"
                     }
                     .pointerInput(imageBitmap, cropRevision, canvasSize) {
                         val hitRadiusPx = 44.dp.toPx()
@@ -183,12 +179,8 @@ fun CropScreen(
                                     null
                                 }
                             },
-                            onDragEnd = {
-                                activeCornerIndex = null
-                            },
-                            onDragCancel = {
-                                activeCornerIndex = null
-                            },
+                            onDragEnd = { activeCornerIndex = null },
+                            onDragCancel = { activeCornerIndex = null },
                             onDrag = { change, _ ->
                                 val idx = activeCornerIndex ?: return@detectDragGestures
                                 change.consume()
@@ -208,7 +200,6 @@ fun CropScreen(
                                     2 -> workingQuad.copy(bottomRight = updatedPt)
                                     else -> workingQuad.copy(bottomLeft = updatedPt)
                                 }
-                                // Reject bowtie or degenerate micro-quads
                                 if (candidate.isConvex() && candidate.area() >= 0.04f) {
                                     workingQuad = candidate
                                     onQuadChange(candidate)
@@ -224,16 +215,18 @@ fun CropScreen(
                     canvasH = size.height,
                 )
 
-                // Draw source bitmap or preview placeholder page
                 if (imageBitmap != null) {
                     drawImage(
                         image = imageBitmap,
                         dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
-                        dstSize = IntSize(rect.width.roundToInt().coerceAtLeast(1), rect.height.roundToInt().coerceAtLeast(1)),
+                        dstSize = IntSize(
+                            rect.width.roundToInt().coerceAtLeast(1),
+                            rect.height.roundToInt().coerceAtLeast(1),
+                        ),
                     )
                 } else {
                     drawRect(
-                        color = vfInk.copy(alpha = 0.92f),
+                        color = vfInk.copy(alpha = 0.9f),
                         topLeft = Offset(rect.left, rect.top),
                         size = Size(rect.width, rect.height),
                     )
@@ -243,7 +236,6 @@ fun CropScreen(
                     Offset(rect.left + pt.x * rect.width, rect.top + pt.y * rect.height)
                 }
 
-                // Dim outside the selected quadrilateral using even-odd fill
                 val dimPath = Path().apply {
                     fillType = PathFillType.EvenOdd
                     moveTo(rect.left, rect.top)
@@ -259,7 +251,6 @@ fun CropScreen(
                 }
                 drawPath(dimPath, color = exteriorDim)
 
-                // Continuous amber-gold quad edges
                 val edgeColor = if (activeCornerIndex != null) quadLocked else quadActive
                 val quadPath = Path().apply {
                     moveTo(corners[0].x, corners[0].y)
@@ -274,7 +265,6 @@ fun CropScreen(
                     style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Square),
                 )
 
-                // 4 circular draggable handles (12dp ring + center dot)
                 val ringRadius = 12.dp.toPx()
                 val dotRadius = 3.5.dp.toPx()
                 corners.forEachIndexed { idx, center ->
@@ -342,84 +332,126 @@ fun CropScreen(
                     val cx = loupeLeft + loupeSizePx / 2f
                     val cy = loupeTop + loupeSizePx / 2f
                     val crossArm = 10.dp.toPx()
-                    drawLine(sealContainer, Offset(cx - crossArm, cy), Offset(cx + crossArm, cy), 1.4.dp.toPx())
-                    drawLine(sealContainer, Offset(cx, cy - crossArm), Offset(cx, cy + crossArm), 1.4.dp.toPx())
+                    drawLine(vfInk, Offset(cx - crossArm, cy), Offset(cx + crossArm, cy), 1.4.dp.toPx())
+                    drawLine(vfInk, Offset(cx, cy - crossArm), Offset(cx, cy + crossArm), 1.4.dp.toPx())
                 }
             }
         }
 
-        // Bottom controls on app ground
-        HairlineDivider()
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.background)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        // Bottom controls surface
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            shape = MaterialTheme.shapes.extraLarge.copy(
+                bottomStart = androidx.compose.foundation.shape.CornerSize(0.dp),
+                bottomEnd = androidx.compose.foundation.shape.CornerSize(0.dp),
+            ),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                CropUtilityButton(label = "Auto", onClick = onAutoDetect, modifier = Modifier.weight(1f))
-                CropUtilityButton(label = "Full", onClick = onResetFull, modifier = Modifier.weight(1f))
-                CropUtilityButton(label = "Rotate 90°", onClick = onRotate90, modifier = Modifier.weight(1.25f))
-                CropUtilityButton(
-                    label = if (softGrayscale) "Gray" else "Color",
-                    highlighted = softGrayscale,
-                    onClick = onToggleGrayscale,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+                // Utility pills
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CropPillButton("Auto", Icons.Rounded.Crop, onClick = onAutoDetect, modifier = Modifier.weight(1f))
+                    CropPillButton("Full", Icons.Rounded.CropFree, onClick = onResetFull, modifier = Modifier.weight(1f))
+                    CropPillButton("Rotate", Icons.Rounded.RotateRight, onClick = onRotate90, modifier = Modifier.weight(1.1f))
+                    CropPillButton(
+                        label = "Enhance",
+                        icon = Icons.Rounded.AutoFixHigh,
+                        selected = softGrayscale,
+                        onClick = onToggleGrayscale,
+                        modifier = Modifier.weight(1.2f),
+                    )
+                }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ProofPlateOutlineButton(
-                    text = "Cancel",
-                    onClick = onRetake,
-                    modifier = Modifier.weight(0.85f),
-                )
-                ProofPlatePrimaryButton(
-                    text = "Crop & Extract",
-                    onClick = onConfirmCrop,
-                    modifier = Modifier.weight(1.4f),
-                )
+                // PaddleOCR-VL-1.8 task chips
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PaddleVlTaskMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = mode == selectedTaskMode,
+                            onClick = { onSelectTaskMode(mode) },
+                            label = { Text(mode.label) },
+                            shape = PillShape,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        )
+                    }
+                }
+
+                // Primary CTA row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onRetake,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .height(50.dp),
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = onConfirmCrop,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .weight(1.5f)
+                            .height(50.dp),
+                    ) {
+                        Text(if (isAddingPage) "Add page" else "Scan")
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CropUtilityButton(
+private fun CropPillButton(
     label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    highlighted: Boolean = false,
+    selected: Boolean = false,
 ) {
-    val bg = if (highlighted) FolioScanTokens.colors.sealContainer else MaterialTheme.colorScheme.background
-    val border = if (highlighted) FolioScanTokens.colors.sealBorder else FolioScanTokens.colors.hairline
-    val ink = if (highlighted) FolioScanTokens.colors.onSealContainer else MaterialTheme.colorScheme.onBackground
-
-    Box(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .background(bg, MaterialTheme.shapes.small)
-            .border(1.dp, border, MaterialTheme.shapes.small)
-            .clickable(onClick = onClick)
-            .semantics { role = Role.Button }
-            .padding(horizontal = 6.dp),
-        contentAlignment = Alignment.Center,
+    Surface(
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        shape = PillShape,
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 48.dp),
     ) {
-        Text(
-            text = label.uppercase(),
-            style = FolioScanTokens.mono.sealStamp,
-            color = ink,
-            maxLines = 1,
-            softWrap = false,
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 
@@ -450,9 +482,9 @@ private fun computeFitRect(
     )
 }
 
-@Preview(name = "Crop Screen — Light", showBackground = true, widthDp = 390, heightDp = 844)
+@Preview(name = "Crop — Light", showBackground = true, widthDp = 390, heightDp = 844)
 @Preview(
-    name = "Crop Screen — Dark",
+    name = "Crop — Dark",
     showBackground = true,
     widthDp = 390,
     heightDp = 844,
@@ -461,27 +493,27 @@ private fun computeFitRect(
 @Composable
 private fun CropScreenPreview() {
     FolioScanTheme {
-        ProofPlateCanvas(modifier = Modifier.fillMaxSize()) {
-            CropScreen(
-                sourceBitmap = null,
-                quad = QuadPoints(
-                    topLeft = NormPoint(0.11f, 0.06f),
-                    topRight = NormPoint(0.92f, 0.08f),
-                    bottomRight = NormPoint(0.95f, 0.91f),
-                    bottomLeft = NormPoint(0.08f, 0.93f),
-                ),
-                isDetecting = false,
-                softGrayscale = true,
-                activeModelToken = "PP-OCR-V5",
-                cropRevision = 0,
-                onQuadChange = {},
-                onAutoDetect = {},
-                onResetFull = {},
-                onRotate90 = {},
-                onToggleGrayscale = {},
-                onRetake = {},
-                onConfirmCrop = {},
-            )
-        }
+        CropScreen(
+            sourceBitmap = null,
+            quad = QuadPoints(
+                topLeft = NormPoint(0.11f, 0.06f),
+                topRight = NormPoint(0.92f, 0.08f),
+                bottomRight = NormPoint(0.95f, 0.91f),
+                bottomLeft = NormPoint(0.08f, 0.93f),
+            ),
+            isDetecting = false,
+            softGrayscale = true,
+            selectedTaskMode = PaddleVlTaskMode.AUTO,
+            isAddingPage = false,
+            cropRevision = 0,
+            onQuadChange = {},
+            onSelectTaskMode = {},
+            onAutoDetect = {},
+            onResetFull = {},
+            onRotate90 = {},
+            onToggleGrayscale = {},
+            onRetake = {},
+            onConfirmCrop = {},
+        )
     }
 }

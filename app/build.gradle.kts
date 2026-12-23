@@ -60,8 +60,8 @@ val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank() &&
     file(releaseStorePath).isFile
 
-val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 10200
-val appVersionName = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.2.0"
+val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 20000
+val appVersionName = (project.findProperty("versionName") as String?)?.takeIf { it.isNotBlank() } ?: "2.0.0"
 
 android {
     namespace = "com.folioscan"

@@ -5,154 +5,162 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
-// Light: Uncoated Stock
-val UncoatedGround = Color(0xFFF5F4F6)
-val WarmDrift = Color(0xFFFAF6F5)
-val CoolDrift = Color(0xFFEEF3EF)
-val PlateWhite = Color(0xFFFFFFFF)
-val PlateSoft = Color(0xFFFAF9FB)
-val PlateInk = Color(0xFF16181A)
-val InkMuted = Color(0xFF4E525A)
-val HairlineLight = Color(0xFFC9C7C4)
-val SealPeriwinkle = Color(0xFFDCDDF3)
-val SealBorderLight = Color(0xFFB5B8DE)
-val VerifiedPassLight = Color(0xFF1E6B4B)
-val VerifiedPassBgLight = Color(0xFFE6F2EC)
-val CautionLight = Color(0xFF8F5100)
-val CautionBgLight = Color(0xFFFBF1E1)
-val ErrorLight = Color(0xFFB42318)
-val ErrorBgLight = Color(0xFFFCECEB)
+// Light Theme: Warm Paper & Deep Slate-Teal
+val LightGround = Color(0xFFF8F7F4)
+val LightSurfaceCard = Color(0xFFFFFFFF)
+val LightSurfaceTonal = Color(0xFFEFECE6)
+val LightInk = Color(0xFF18191C)
+val LightInkMuted = Color(0xFF5F6368)
+val LightDivider = Color(0xFFE3E0D9)
+val LightAccent = Color(0xFF1A5F7A)
+val LightAccentContainer = Color(0xFFD6EBF3)
+val LightOnAccentContainer = Color(0xFF0C3647)
 
-// Dark: Darkroom Plate
-val DarkroomGround = Color(0xFF131517)
-val DarkWarmDrift = Color(0xFF1A1819)
-val DarkCoolDrift = Color(0xFF131917)
-val DarkPlate = Color(0xFF1B1E21)
-val DarkPlateSoft = Color(0xFF171A1D)
-val DarkInk = Color(0xFFEEEDF0)
-val DarkInkMuted = Color(0xFFA5A8B0)
-val HairlineDark = Color(0xFF32363C)
-val SealDark = Color(0xFF2C2F4A)
-val SealBorderDark = Color(0xFF4A4E74)
-val VerifiedPassDark = Color(0xFF62D4A0)
-val VerifiedPassBgDark = Color(0xFF172B22)
-val CautionDark = Color(0xFFF2B45A)
-val CautionBgDark = Color(0xFF2C2214)
-val ErrorDark = Color(0xFFFF847A)
-val ErrorBgDark = Color(0xFF321A18)
+val LightSuccess = Color(0xFF1B6B46)
+val LightSuccessBg = Color(0xFFE3F4EB)
+val LightWarning = Color(0xFF8C5000)
+val LightWarningBg = Color(0xFFFFF1DB)
+val LightError = Color(0xFFB3261E)
+val LightErrorBg = Color(0xFFFCE8E6)
 
-val ProofPlateLightColorScheme = lightColorScheme(
-    primary = PlateInk,
-    onPrimary = UncoatedGround,
-    primaryContainer = SealPeriwinkle,
-    onPrimaryContainer = PlateInk,
-    secondary = SealPeriwinkle,
-    onSecondary = PlateInk,
-    secondaryContainer = SealPeriwinkle,
-    onSecondaryContainer = PlateInk,
-    tertiary = VerifiedPassLight,
-    onTertiary = PlateWhite,
-    tertiaryContainer = VerifiedPassBgLight,
-    onTertiaryContainer = VerifiedPassLight,
-    background = UncoatedGround,
-    onBackground = PlateInk,
-    surface = UncoatedGround,
-    onSurface = PlateInk,
-    surfaceVariant = PlateSoft,
-    onSurfaceVariant = InkMuted,
-    surfaceContainerLowest = PlateWhite,
-    surfaceContainerLow = PlateSoft,
-    surfaceContainer = UncoatedGround,
-    surfaceContainerHigh = CoolDrift,
-    surfaceContainerHighest = WarmDrift,
-    outline = PlateInk,
-    outlineVariant = HairlineLight,
-    error = ErrorLight,
-    onError = PlateWhite,
-    errorContainer = ErrorBgLight,
-    onErrorContainer = ErrorLight,
+// Dark Theme: Elevated Charcoal & Soft Sky-Teal
+val DarkGround = Color(0xFF111214)
+val DarkSurfaceCard = Color(0xFF1B1D21)
+val DarkSurfaceTonal = Color(0xFF24272C)
+val DarkInk = Color(0xFFF1F2F4)
+val DarkInkMuted = Color(0xFF9AA0A6)
+val DarkDivider = Color(0xFF2D3138)
+val DarkAccent = Color(0xFF6BC4E8)
+val DarkAccentContainer = Color(0xFF163D4E)
+val DarkOnAccentContainer = Color(0xFFC8ECFA)
+
+val DarkSuccess = Color(0xFF6CD9A2)
+val DarkSuccessBg = Color(0xFF142E22)
+val DarkWarning = Color(0xFFF5B85D)
+val DarkWarningBg = Color(0xFF2E2212)
+val DarkError = Color(0xFFF28B82)
+val DarkErrorBg = Color(0xFF331B1A)
+
+val FolioLightColorScheme = lightColorScheme(
+    primary = LightAccent,
+    onPrimary = Color.White,
+    primaryContainer = LightAccentContainer,
+    onPrimaryContainer = LightOnAccentContainer,
+    secondary = LightInk,
+    onSecondary = Color.White,
+    secondaryContainer = LightSurfaceTonal,
+    onSecondaryContainer = LightInk,
+    tertiary = LightSuccess,
+    onTertiary = Color.White,
+    tertiaryContainer = LightSuccessBg,
+    onTertiaryContainer = LightSuccess,
+    background = LightGround,
+    onBackground = LightInk,
+    surface = LightGround,
+    onSurface = LightInk,
+    surfaceVariant = LightSurfaceTonal,
+    onSurfaceVariant = LightInkMuted,
+    surfaceContainerLowest = LightSurfaceCard,
+    surfaceContainerLow = Color(0xFFFBFBF9),
+    surfaceContainer = LightSurfaceTonal,
+    surfaceContainerHigh = Color(0xFFE9E5DD),
+    surfaceContainerHighest = Color(0xFFE2DDD3),
+    outline = LightInkMuted,
+    outlineVariant = LightDivider,
+    error = LightError,
+    onError = Color.White,
+    errorContainer = LightErrorBg,
+    onErrorContainer = LightError,
+    scrim = Color(0xFF0E1012),
 )
 
-val ProofPlateDarkColorScheme = darkColorScheme(
-    primary = DarkInk,
-    onPrimary = DarkroomGround,
-    primaryContainer = SealDark,
-    onPrimaryContainer = DarkInk,
-    secondary = SealDark,
-    onSecondary = DarkInk,
-    secondaryContainer = SealDark,
+val FolioDarkColorScheme = darkColorScheme(
+    primary = DarkAccent,
+    onPrimary = Color(0xFF0B2430),
+    primaryContainer = DarkAccentContainer,
+    onPrimaryContainer = DarkOnAccentContainer,
+    secondary = DarkInk,
+    onSecondary = DarkGround,
+    secondaryContainer = DarkSurfaceTonal,
     onSecondaryContainer = DarkInk,
-    tertiary = VerifiedPassDark,
-    onTertiary = DarkroomGround,
-    tertiaryContainer = VerifiedPassBgDark,
-    onTertiaryContainer = VerifiedPassDark,
-    background = DarkroomGround,
+    tertiary = DarkSuccess,
+    onTertiary = Color(0xFF072115),
+    tertiaryContainer = DarkSuccessBg,
+    onTertiaryContainer = DarkSuccess,
+    background = DarkGround,
     onBackground = DarkInk,
-    surface = DarkroomGround,
+    surface = DarkGround,
     onSurface = DarkInk,
-    surfaceVariant = DarkPlateSoft,
+    surfaceVariant = DarkSurfaceTonal,
     onSurfaceVariant = DarkInkMuted,
-    surfaceContainerLowest = DarkroomGround,
-    surfaceContainerLow = DarkPlateSoft,
-    surfaceContainer = DarkPlate,
-    surfaceContainerHigh = DarkCoolDrift,
-    surfaceContainerHighest = DarkWarmDrift,
-    outline = DarkInk,
-    outlineVariant = HairlineDark,
-    error = ErrorDark,
-    onError = DarkroomGround,
-    errorContainer = ErrorBgDark,
-    onErrorContainer = ErrorDark,
+    surfaceContainerLowest = Color(0xFF141619),
+    surfaceContainerLow = DarkSurfaceCard,
+    surfaceContainer = DarkSurfaceTonal,
+    surfaceContainerHigh = Color(0xFF2B2E35),
+    surfaceContainerHighest = Color(0xFF333740),
+    outline = DarkInkMuted,
+    outlineVariant = DarkDivider,
+    error = DarkError,
+    onError = Color(0xFF3B0907),
+    errorContainer = DarkErrorBg,
+    onErrorContainer = DarkError,
+    scrim = Color(0xFF000000),
 )
 
 @Immutable
-data class ProofPlateExtendedColors(
-    val hairline: Color,
-    val sealContainer: Color,
-    val sealBorder: Color,
-    val onSealContainer: Color,
-    val plateWarmDrift: Color,
-    val plateCoolDrift: Color,
-    val verifiedInk: Color,
-    val verifiedContainer: Color,
-    val cautionInk: Color,
-    val cautionContainer: Color,
+data class FolioExtendedColors(
+    val card: Color,
+    val divider: Color,
+    val success: Color,
+    val successContainer: Color,
+    val warning: Color,
+    val warningContainer: Color,
     val viewfinderBg: Color,
     val viewfinderInk: Color,
     val viewfinderQuadActive: Color,
     val viewfinderQuadLocked: Color,
+    val regionHeading: Color,
+    val regionTable: Color,
+    val regionFormula: Color,
+    val regionChart: Color,
+    val regionSeal: Color,
+    val regionText: Color,
 )
 
-val LightProofPlateExtended = ProofPlateExtendedColors(
-    hairline = HairlineLight,
-    sealContainer = SealPeriwinkle,
-    sealBorder = SealBorderLight,
-    onSealContainer = PlateInk,
-    plateWarmDrift = WarmDrift,
-    plateCoolDrift = CoolDrift,
-    verifiedInk = VerifiedPassLight,
-    verifiedContainer = VerifiedPassBgLight,
-    cautionInk = CautionLight,
-    cautionContainer = CautionBgLight,
-    viewfinderBg = PlateInk,
-    viewfinderInk = UncoatedGround,
-    viewfinderQuadActive = Color(0xFFF2A922),
-    viewfinderQuadLocked = Color(0xFFFFC947),
+val LightFolioExtended = FolioExtendedColors(
+    card = LightSurfaceCard,
+    divider = LightDivider,
+    success = LightSuccess,
+    successContainer = LightSuccessBg,
+    warning = LightWarning,
+    warningContainer = LightWarningBg,
+    viewfinderBg = Color(0xFF101214),
+    viewfinderInk = Color(0xFFF5F6F8),
+    viewfinderQuadActive = Color(0xFFF5A623),
+    viewfinderQuadLocked = Color(0xFFFFCA3A),
+    regionHeading = LightInk,
+    regionTable = LightSuccess,
+    regionFormula = LightWarning,
+    regionChart = LightAccent,
+    regionSeal = LightError,
+    regionText = Color(0xFF4A5568),
 )
 
-val DarkProofPlateExtended = ProofPlateExtendedColors(
-    hairline = HairlineDark,
-    sealContainer = SealDark,
-    sealBorder = SealBorderDark,
-    onSealContainer = DarkInk,
-    plateWarmDrift = DarkWarmDrift,
-    plateCoolDrift = DarkCoolDrift,
-    verifiedInk = VerifiedPassDark,
-    verifiedContainer = VerifiedPassBgDark,
-    cautionInk = CautionDark,
-    cautionContainer = CautionBgDark,
-    viewfinderBg = Color(0xFF0D0E10),
-    viewfinderInk = DarkInk,
-    viewfinderQuadActive = Color(0xFFF2A922),
-    viewfinderQuadLocked = Color(0xFFFFC947),
+val DarkFolioExtended = FolioExtendedColors(
+    card = DarkSurfaceCard,
+    divider = DarkDivider,
+    success = DarkSuccess,
+    successContainer = DarkSuccessBg,
+    warning = DarkWarning,
+    warningContainer = DarkWarningBg,
+    viewfinderBg = Color(0xFF0A0B0D),
+    viewfinderInk = Color(0xFFF5F6F8),
+    viewfinderQuadActive = Color(0xFFF5A623),
+    viewfinderQuadLocked = Color(0xFFFFCA3A),
+    regionHeading = DarkInk,
+    regionTable = DarkSuccess,
+    regionFormula = DarkWarning,
+    regionChart = DarkAccent,
+    regionSeal = DarkError,
+    regionText = Color(0xFF9AA5B4),
 )

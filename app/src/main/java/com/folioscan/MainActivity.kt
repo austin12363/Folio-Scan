@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.folioscan.data.prefs.DarkThemeMode
+import com.folioscan.ocr.OcrForegroundService
 import com.folioscan.ui.FolioScanApp
 import com.folioscan.ui.FolioScanUiEvent
 import com.folioscan.ui.FolioScanViewModel
@@ -35,10 +36,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+
+    private var pendingOpenDocId = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        handleIncomingIntent(intent)
         val appContainer = (application as FolioScanApplication).container
 
         setContent {
@@ -56,14 +61,32 @@ class MainActivity : ComponentActivity() {
                     ) == PackageManager.PERMISSION_GRANTED,
                 )
             }
+            var hasNotificationPermission by remember {
+                mutableStateOf(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) == PackageManager.PERMISSION_GRANTED
+                    } else {
+                        true
+                    },
+                )
+            }
 
             val cameraPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
             ) { granted ->
                 hasCameraPermission = granted
                 if (!granted) {
-                    viewModel.notifyMessage("Camera permission denied — use Import Image instead")
+                    viewModel.notifyMessage("Camera permission denied — use Import instead")
                 }
+            }
+
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission(),
+            ) { granted ->
+                hasNotificationPermission = granted
             }
 
             val pickImageLauncher = rememberLauncherForActivityResult(
@@ -85,22 +108,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val openDocId by pendingOpenDocId
+            LaunchedEffect(openDocId) {
+                if (!openDocId.isNullOrBlank()) {
+                    viewModel.openDocument(openDocId!!)
+                    pendingOpenDocId.value = null
+                }
+            }
+
             LaunchedEffect(viewModel) {
                 viewModel.events.collect { event ->
                     when (event) {
                         is FolioScanUiEvent.LaunchShare -> {
                             runCatching {
-                                startActivity(Intent.createChooser(event.intent, "Share offline softcopy"))
+                                startActivity(Intent.createChooser(event.intent, "Share document"))
                             }
                         }
                         is FolioScanUiEvent.LaunchIntent -> {
                             runCatching {
                                 startActivity(event.intent)
                             }.onFailure {
-                                viewModel.notifyMessage("Unable to open system installer")
+                                viewModel.notifyMessage("Unable to open system screen")
                             }
                         }
-                        is FolioScanUiEvent.ShowMessage -> Unit // Handled by SnackbarHost in FolioScanApp
+                        is FolioScanUiEvent.ShowMessage -> Unit
                     }
                 }
             }
@@ -115,21 +146,35 @@ class MainActivity : ComponentActivity() {
                 FolioScanApp(
                     viewModel = viewModel,
                     hasCameraPermission = hasCameraPermission,
+                    hasNotificationPermission = hasNotificationPermission,
                     onRequestCameraPermission = {
                         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    onRequestNotificationPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
                     },
                     onImportImage = {
                         pickImageLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                         )
                     },
-                    onLaunchShare = { intent ->
-                        runCatching {
-                            startActivity(Intent.createChooser(intent, "Share offline softcopy"))
-                        }
-                    },
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val docId = intent?.getStringExtra(OcrForegroundService.EXTRA_OPEN_DOCUMENT_ID)
+        if (!docId.isNullOrBlank()) {
+            pendingOpenDocId.value = docId
         }
     }
 

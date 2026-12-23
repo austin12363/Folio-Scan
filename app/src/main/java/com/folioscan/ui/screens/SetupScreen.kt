@@ -1,6 +1,7 @@
 package com.folioscan.ui.screens
 
 import android.content.res.Configuration
+import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,306 +13,369 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.folioscan.ui.FolioScanSampleData
+import com.folioscan.ui.FolioSampleData
 import com.folioscan.ui.ModelInfo
-import com.folioscan.ui.components.HairlineDivider
-import com.folioscan.ui.components.LocalProofSeal
-import com.folioscan.ui.components.MonoTokenBar
-import com.folioscan.ui.components.ProofCautionBanner
-import com.folioscan.ui.components.ProofPlateCanvas
-import com.folioscan.ui.components.ProofPlateOutlineButton
-import com.folioscan.ui.components.ProofPlatePrimaryButton
-import com.folioscan.ui.components.ProofProgressTrack
-import com.folioscan.ui.components.ProofSealBadge
-import com.folioscan.ui.components.ProofVerifiedBanner
-import com.folioscan.ui.components.SealBadgeTone
+import com.folioscan.ui.components.FolioCard
+import com.folioscan.ui.components.SoftDivider
+import com.folioscan.ui.components.StatusBanner
+import com.folioscan.ui.components.StatusPill
+import com.folioscan.ui.components.StatusTone
 import com.folioscan.ui.theme.FolioScanTheme
 import com.folioscan.ui.theme.FolioScanTokens
+import com.folioscan.ui.theme.PillShape
 
-/**
- * First-run Proof Plate Setup Wizard:
- * 1. Camera access (optional — gallery import always works)
- * 2. One-tap download of PP-OCRv5 Mobile (22.5 MB ONNX, HTTP-200 verified)
- * 3. Optional later upgrades note (PP-StructureV3 reuses the 22.5 MB files)
- */
 @Composable
 fun SetupScreen(
-    starterModel: ModelInfo,
+    model: ModelInfo,
     hasCameraPermission: Boolean,
+    hasNotificationPermission: Boolean,
     onRequestCameraPermission: () -> Unit,
-    onDownloadStarterModel: () -> Unit,
-    onPauseStarterDownload: () -> Unit,
-    onFinishSetup: (goToScan: Boolean) -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onDownloadModel: () -> Unit,
+    onPauseDownload: () -> Unit,
+    onContinue: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        // Header with wordmark + rotating LOCAL PROOF seal
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "FolioScan",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                LocalProofSeal(onClick = {})
-            }
-            MonoTokenBar(
-                tokens = listOf("100% OFFLINE", "PADDLEOCR", "ON-DEVICE"),
-                modifier = Modifier.padding(top = 12.dp),
-            )
-        }
-        HairlineDivider()
+    val needsNotificationPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                tonalElevation = 0.dp,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (model.installed) {
+                        Button(
+                            onClick = onContinue,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp),
+                        ) {
+                            Text("Continue to FolioScan")
+                        }
+                    } else {
+                        Button(
+                            onClick = onContinue,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp),
+                        ) {
+                            Text("Continue without model")
+                        }
+                    }
+                }
+            }
+        },
+    ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
+                .fillMaxSize()
+                .padding(innerPadding)
+                .windowInsetsPadding(WindowInsets.statusBars),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item(key = "intro") {
-                Text(
-                    text = "Quick Offline Setup",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Prepare FolioScan once so every scanned page is read locally on this phone with zero cloud upload.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(18.dp))
-                HairlineDivider()
-            }
-
-            // Step 1: Camera Permission
-            item(key = "step_camera") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+            item(key = "header") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
-                        Text(
-                            text = "Camera Access",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        ProofSealBadge(
-                            label = if (hasCameraPermission) "GRANTED" else "OPTIONAL",
-                            tone = if (hasCameraPermission) SealBadgeTone.PASS else SealBadgeTone.QUEUED,
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(11.dp),
                         )
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = if (hasCameraPermission) {
-                            "Ready to scan pages live with corner registration."
-                        } else {
-                            "Grant camera permission to photograph pages directly, or import existing photos from your gallery."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!hasCameraPermission) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        ProofPlateOutlineButton(
-                            text = "Enable Camera",
-                            onClick = onRequestCameraPermission,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                HairlineDivider()
-            }
-
-            // Step 2: PP-OCRv5 Mobile Download (22.5 MB)
-            item(key = "step_model") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = starterModel.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onBackground,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "${starterModel.sizeLabel} · ${starterModel.quant}",
-                                style = FolioScanTokens.mono.tokenBar,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        ProofSealBadge(
-                            label = when {
-                                starterModel.installed -> "INSTALLED"
-                                starterModel.downloading -> "${starterModel.downloadPercent}%"
-                                starterModel.downloadStatus == "FAILED" -> "ERROR"
-                                else -> "REQUIRED"
-                            },
-                            tone = when {
-                                starterModel.installed -> SealBadgeTone.PASS
-                                starterModel.downloading -> SealBadgeTone.SEAL
-                                starterModel.downloadStatus == "FAILED" -> SealBadgeTone.CAUTION
-                                else -> SealBadgeTone.SEAL
-                            },
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Downloads the lightweight multilingual OCR engine directly from PaddlePaddle on Hugging Face. After this one-time download, OCR runs 100% offline.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    when {
-                        starterModel.installed -> {
-                            ProofVerifiedBanner(message = "PP-OCR-V5 READY · ONNX RUNTIME MOBILE")
-                        }
-                        starterModel.downloading -> {
-                            val dlMb = "%.1f".format(starterModel.bytesDownloaded / (1024.0 * 1024.0))
-                            val totMb = "%.1f".format(
-                                starterModel.totalBytes.coerceAtLeast(1L) / (1024.0 * 1024.0),
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = if (starterModel.downloadStatus == "VERIFYING") {
-                                        "VERIFYING SHA-256..."
-                                    } else {
-                                        "DOWNLOADING · $dlMb / $totMb MB"
-                                    },
-                                    style = FolioScanTokens.mono.tokenBar,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                                Text(
-                                    text = "${starterModel.downloadPercent}%",
-                                    style = FolioScanTokens.mono.tokenBar,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                            }
-                            ProofProgressTrack(progress = starterModel.downloadPercent / 100f)
-                            Spacer(modifier = Modifier.height(10.dp))
-                            ProofPlateOutlineButton(
-                                text = "Pause Download",
-                                onClick = onPauseStarterDownload,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        else -> {
-                            if (!starterModel.errorMessage.isNullOrBlank()) {
-                                ProofCautionBanner(
-                                    message = starterModel.errorMessage,
-                                    modifier = Modifier.padding(bottom = 10.dp),
-                                )
-                            }
-                            val label = when (starterModel.downloadStatus) {
-                                "PAUSED" -> "Resume Download (${starterModel.downloadPercent}%)"
-                                "FAILED" -> "Retry Download (${starterModel.sizeLabel})"
-                                else -> "Download PP-OCRv5 (${starterModel.sizeLabel})"
-                            }
-                            ProofPlatePrimaryButton(
-                                text = label,
-                                onClick = onDownloadStarterModel,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
-                HairlineDivider()
-            }
-
-            // Step 3: Optional upgrade info
-            item(key = "step_upgrades") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 16.dp),
-                ) {
-                    Text(
-                        text = "Optional Upgrades Later",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "Welcome to FolioScan",
+                        style = MaterialTheme.typography.headlineLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Install PP-StructureV3 (160 MB) anytime in Models for automatic layout blocks and HTML tables — it reuses the 22.5 MB OCR files you download here.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "Set up permissions and download the offline vision engine once. Every scan stays on your device.",
+                        style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                HairlineDivider()
+            }
+
+            // Card 1: Permissions (Camera + Notifications on Android 13+)
+            item(key = "permissions_card") {
+                FolioCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(
+                            text = "Permissions",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+
+                        PermissionRow(
+                            icon = Icons.Rounded.CameraAlt,
+                            title = "Camera",
+                            description = "Capture pages live with automatic edge lock.",
+                            granted = hasCameraPermission,
+                            buttonLabel = "Allow",
+                            onClick = onRequestCameraPermission,
+                        )
+
+                        if (needsNotificationPrompt) {
+                            SoftDivider()
+                            PermissionRow(
+                                icon = Icons.Rounded.Notifications,
+                                title = "Notifications",
+                                description = "Show progress while scans finish in the background.",
+                                granted = hasNotificationPermission,
+                                buttonLabel = "Allow",
+                                onClick = onRequestNotificationPermission,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Card 2: PaddleOCR-VL-1.8 Download (987 MB)
+            item(key = "model_card") {
+                FolioCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = model.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "${model.sizeLabel} · ${model.quant}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            StatusPill(
+                                label = when {
+                                    model.installed -> "Ready"
+                                    model.downloading -> "${model.downloadPercent}%"
+                                    model.downloadStatus == "PAUSED" -> "Paused"
+                                    model.downloadStatus == "FAILED" -> "Retry"
+                                    else -> "Required"
+                                },
+                                tone = when {
+                                    model.installed -> StatusTone.SUCCESS
+                                    model.downloading -> StatusTone.INFO
+                                    model.downloadStatus == "FAILED" -> StatusTone.ERROR
+                                    else -> StatusTone.INFO
+                                },
+                            )
+                        }
+
+                        Text(
+                            text = "Includes PP-DocLayoutV4 layout detection plus PaddleOCR-VL-1.8 for text, merged tables, formulas, charts, and seals — 100% offline.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        when {
+                            model.installed -> {
+                                StatusBanner(
+                                    message = "Engine downloaded and ready for offline scanning.",
+                                    tone = StatusTone.SUCCESS,
+                                )
+                            }
+
+                            model.downloading -> {
+                                val dlMb = "%.1f".format(model.bytesDownloaded / (1024.0 * 1024.0))
+                                val totMb = "%.1f".format(model.totalBytes.coerceAtLeast(1L) / (1024.0 * 1024.0))
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    LinearProgressIndicator(
+                                        progress = { model.downloadPercent / 100f },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(PillShape),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = if (model.downloadStatus == "VERIFYING") {
+                                                "Verifying files..."
+                                            } else {
+                                                "$dlMb MB of $totMb MB"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = "${model.downloadPercent}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = onPauseDownload,
+                                        shape = MaterialTheme.shapes.small,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Pause,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Pause download")
+                                    }
+                                }
+                            }
+
+                            else -> {
+                                if (!model.errorMessage.isNullOrBlank()) {
+                                    StatusBanner(
+                                        message = model.errorMessage,
+                                        tone = StatusTone.ERROR,
+                                    )
+                                }
+                                val ctaLabel = when (model.downloadStatus) {
+                                    "PAUSED" -> "Resume download (${model.downloadPercent}%)"
+                                    "FAILED" -> "Retry download (${model.sizeLabel})"
+                                    else -> "Download (${model.sizeLabel})"
+                                }
+                                FilledTonalButton(
+                                    onClick = onDownloadModel,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(ctaLabel)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
 
-        // Bottom CTAs
-        HairlineDivider()
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (starterModel.installed) {
-                ProofPlatePrimaryButton(
-                    text = "Start Scanning",
-                    onClick = { onFinishSetup(true) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+@Composable
+private fun PermissionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    description: String,
+    granted: Boolean,
+    buttonLabel: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Surface(
+            color = if (granted) {
+                FolioScanTokens.colors.successContainer
             } else {
-                ProofPlateOutlineButton(
-                    text = "Skip for Now",
-                    onClick = { onFinishSetup(false) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                MaterialTheme.colorScheme.surfaceVariant
+            },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                imageVector = if (granted) Icons.Rounded.CheckCircle else icon,
+                contentDescription = null,
+                tint = if (granted) {
+                    FolioScanTokens.colors.success
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.padding(9.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (granted) {
+            StatusPill(label = "Allowed", tone = StatusTone.SUCCESS)
+        } else {
+            TextButton(onClick = onClick) {
+                Text(buttonLabel)
             }
         }
     }
@@ -328,15 +392,15 @@ fun SetupScreen(
 @Composable
 private fun SetupScreenPreview() {
     FolioScanTheme {
-        ProofPlateCanvas(modifier = Modifier.fillMaxSize()) {
-            SetupScreen(
-                starterModel = FolioScanSampleData.models.first().copy(installed = false),
-                hasCameraPermission = false,
-                onRequestCameraPermission = {},
-                onDownloadStarterModel = {},
-                onPauseStarterDownload = {},
-                onFinishSetup = {},
-            )
-        }
+        SetupScreen(
+            model = FolioSampleData.model.copy(installed = false),
+            hasCameraPermission = false,
+            hasNotificationPermission = false,
+            onRequestCameraPermission = {},
+            onRequestNotificationPermission = {},
+            onDownloadModel = {},
+            onPauseDownload = {},
+            onContinue = {},
+        )
     }
 }

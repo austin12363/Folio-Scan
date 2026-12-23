@@ -99,7 +99,7 @@ object DocxOoxmlWriter {
 
         if (options.embedCroppedFigures) {
             for (region in visibleRegions) {
-                if (region.type != ExportRegionType.FIGURE) continue
+                if (region.type != ExportRegionType.FIGURE && region.type != ExportRegionType.SEAL) continue
                 val bytes = resolveFigureBytes(region) ?: continue
                 val index = mediaList.size + 1
                 val (ext, mime) = resolveImageExtensionAndMime(region.imageMimeType, region.imagePath)
@@ -433,6 +433,39 @@ object DocxOoxmlWriter {
                 ExportRegionType.EQUATION -> {
                     appendEquationParagraph(region.content, region.isDisplayEquation, options.includeOmmlEquations)
                 }
+                ExportRegionType.CHART -> {
+                    val raw = region.content.trim()
+                    if (raw.contains("<table", ignoreCase = true) ||
+                        raw.contains("<tr", ignoreCase = true) ||
+                        (raw.contains("|") && raw.contains("---"))
+                    ) {
+                        appendTableRegion(region, options)
+                    } else {
+                        region.caption?.trim()?.takeIf { it.isNotEmpty() }?.let { caption ->
+                            appendCaptionParagraph(caption)
+                        }
+                        if (raw.isNotEmpty()) {
+                            appendContentParagraph(raw, options.includeOmmlEquations)
+                        }
+                    }
+                }
+                ExportRegionType.SEAL -> {
+                    val media = mediaByRegion[region.index]
+                    if (media != null) {
+                        appendDrawingParagraph(
+                            rId = media.rId,
+                            docPrId = drawingDocPrId++,
+                            name = region.caption ?: "Seal ${region.index}",
+                        )
+                    }
+                    val sealText = region.content.trim()
+                    if (sealText.isNotEmpty()) {
+                        appendSealCalloutParagraph(sealText)
+                    } else if (media == null) {
+                        val label = region.caption?.trim()?.takeIf { it.isNotEmpty() } ?: "Seal ${region.index}"
+                        appendCaptionParagraph("[Seal: $label]")
+                    }
+                }
                 ExportRegionType.FIGURE -> {
                     val media = mediaByRegion[region.index]
                     if (media != null) {
@@ -480,6 +513,18 @@ object DocxOoxmlWriter {
     private fun StringBuilder.appendCaptionParagraph(text: String) {
         append("<w:p><w:pPr><w:pStyle w:val=\"Caption\"/></w:pPr>")
         appendTextRun(text, bold = false, italic = true)
+        append("</w:p>")
+    }
+
+    private fun StringBuilder.appendSealCalloutParagraph(text: String) {
+        append("<w:p><w:pPr>")
+        append("<w:pBdr><w:left w:val=\"single\" w:sz=\"12\" w:space=\"8\" w:color=\"1A5F7A\"/></w:pBdr>")
+        append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"EFECE6\"/>")
+        append("<w:ind w:left=\"240\" w:right=\"240\"/>")
+        append("<w:spacing w:before=\"80\" w:after=\"120\"/>")
+        append("</w:pPr>")
+        appendTextRun("Seal: ", bold = true, italic = false)
+        appendInlineSegments(parseMarkdownInlineSegments(text), includeOmml = false)
         append("</w:p>")
     }
 

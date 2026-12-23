@@ -8,7 +8,7 @@ import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /**
- * DAO for FolioScan scanned plates and their extracted layout regions.
+ * DAO for FolioScan v2 documents, multi-page regions, and live FIFO background queue updates.
  */
 @Dao
 interface ScanDocumentDao {
@@ -40,10 +40,6 @@ interface ScanDocumentDao {
     @Query("SELECT * FROM scan_regions WHERE document_id = :documentId ORDER BY region_index ASC")
     suspend fun getRegions(documentId: String): List<ScanRegionEntity>
 
-    /**
-     * Full-text LIKE search across plate title, plate label, summary metadata, active model token,
-     * raw Markdown content, and any extracted region text.
-     */
     @Query(
         """
         SELECT DISTINCT d.* FROM scan_documents d
@@ -119,6 +115,24 @@ interface ScanDocumentDao {
 
     @Query(
         """
+        UPDATE scan_documents
+        SET processing_status = :status,
+            progress_percent = :progressPercent,
+            progress_message = :progressMessage,
+            updated_at_epoch_ms = :updatedAtEpochMs
+        WHERE id = :documentId
+        """,
+    )
+    suspend fun updateProcessingProgress(
+        documentId: String,
+        status: String,
+        progressPercent: Int,
+        progressMessage: String,
+        updatedAtEpochMs: Long,
+    )
+
+    @Query(
+        """
         UPDATE scan_regions
         SET verified = :verified
         WHERE document_id = :documentId AND region_index = :regionIndex
@@ -141,6 +155,23 @@ interface ScanDocumentDao {
         documentId: String,
         regionIndex: Int,
         rawText: String,
+    )
+
+    @Query(
+        """
+        UPDATE scan_regions
+        SET raw_text = :rawText,
+            task_mode = :taskMode,
+            verified = :verified
+        WHERE document_id = :documentId AND region_index = :regionIndex
+        """,
+    )
+    suspend fun updateSingleRegionResult(
+        documentId: String,
+        regionIndex: Int,
+        rawText: String,
+        taskMode: String,
+        verified: Boolean,
     )
 
     @Query(

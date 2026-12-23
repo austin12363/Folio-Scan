@@ -42,6 +42,7 @@ object ExportManager {
         val payloadBytes = when (options.format) {
             ExportFormat.MD -> MarkdownAssembler.assemble(document, options).toByteArray(StandardCharsets.UTF_8)
             ExportFormat.DOCX -> DocxOoxmlWriter.writeToBytes(document, options)
+            ExportFormat.JSON -> JsonDocumentExporter.export(document, options).toByteArray(StandardCharsets.UTF_8)
         }
 
         // Always keep a readable local file handle under app-specific storage for FileProvider fallback.
@@ -173,6 +174,8 @@ object ExportManager {
         val formatLabel = options.format.extension.uppercase()
         val tableCount = document.regions.count { it.type == ExportRegionType.TABLE }
         val eqCount = document.regions.count { it.type == ExportRegionType.EQUATION }
+        val chartCount = document.regions.count { it.type == ExportRegionType.CHART }
+        val sealCount = document.regions.count { it.type == ExportRegionType.SEAL }
         val parts = mutableListOf<String>()
         parts.add("Exported $formatLabel (${sizeKb} KB)")
         if (tableCount > 0) parts.add("$tableCount table${if (tableCount == 1) "" else "s"}")
@@ -180,6 +183,8 @@ object ExportManager {
             val eqTag = if (options.format == ExportFormat.DOCX && options.includeOmmlEquations) "OMML" else "LaTeX"
             parts.add("$eqCount $eqTag eq")
         }
+        if (chartCount > 0) parts.add("$chartCount chart${if (chartCount == 1) "" else "s"}")
+        if (sealCount > 0) parts.add("$sealCount seal${if (sealCount == 1) "" else "s"}")
         parts.add("Documents/$EXPORT_FOLDER_NAME")
         return parts.joinToString(" · ")
     }

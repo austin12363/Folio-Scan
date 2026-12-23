@@ -7,9 +7,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
- * Room entity representing a single extracted layout region on a scanned plate.
- *
- * Bounding boxes use normalized coordinates in `[0f, 1f]` relative to the dewarped plate image.
+ * Room v2 entity representing a single extracted layout region on a scanned page.
  */
 @Entity(
     tableName = "scan_regions",
@@ -50,12 +48,14 @@ data class ScanRegionEntity(
     val verified: Boolean = true,
     @ColumnInfo(name = "crop_image_path")
     val cropImagePath: String? = null,
+    @ColumnInfo(name = "page_index", defaultValue = "0")
+    val pageIndex: Int = 0,
+    @ColumnInfo(name = "task_mode", defaultValue = "'OCR'")
+    val taskMode: String = "OCR",
 ) {
-    /** Height of this region as a fraction of the plate height (`0f..1f`). */
     val heightFraction: Float
         get() = (normBottom - normTop).coerceIn(0f, 1f)
 
-    /** Width of this region as a fraction of the plate width (`0f..1f`). */
     val widthFraction: Float
         get() = (normRight - normLeft).coerceIn(0f, 1f)
 }

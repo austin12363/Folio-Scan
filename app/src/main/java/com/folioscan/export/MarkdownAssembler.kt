@@ -67,6 +67,18 @@ object MarkdownAssembler {
                         blocks.add(normalized)
                     }
                 }
+                ExportRegionType.CHART -> {
+                    val chartBlock = assembleChart(region, options.preserveMergedSpans)
+                    if (chartBlock.isNotEmpty()) {
+                        blocks.add(chartBlock)
+                    }
+                }
+                ExportRegionType.SEAL -> {
+                    val sealBlock = assembleSeal(region, options.embedCroppedFigures)
+                    if (sealBlock != null) {
+                        blocks.add(sealBlock)
+                    }
+                }
                 ExportRegionType.FIGURE -> {
                     val figureBlock = assembleFigure(region, options.embedCroppedFigures)
                     if (figureBlock != null) {
@@ -186,6 +198,25 @@ object MarkdownAssembler {
             sb.append(" |")
         }
         return sb.toString()
+    }
+
+    private fun assembleChart(region: ExportRegion, preserveMergedSpans: Boolean): String {
+        val raw = region.content.trim()
+        if (raw.isEmpty()) return ""
+        return assembleTable(region, preserveMergedSpans)
+    }
+
+    private fun assembleSeal(region: ExportRegion, embedCroppedFigures: Boolean): String? {
+        val sealText = region.content.trim()
+        if (sealText.isNotEmpty()) {
+            val quoted = sealText.lines().joinToString("\n> ")
+            return "> **Seal:** $quoted"
+        }
+        if (embedCroppedFigures && (region.imageBytes != null || !region.imagePath.isNullOrBlank())) {
+            val alt = region.caption?.trim()?.takeIf { it.isNotEmpty() } ?: "Seal ${region.index}"
+            return "![$alt](${resolveFigureAssetLink(region)})"
+        }
+        return region.caption?.trim()?.takeIf { it.isNotEmpty() }?.let { "> **Seal:** $it" }
     }
 
     private fun assembleFigure(region: ExportRegion, embedCroppedFigures: Boolean): String? {

@@ -6,20 +6,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 
-val LocalProofPlateColors = staticCompositionLocalOf { LightProofPlateExtended }
-val LocalProofPlateMono = staticCompositionLocalOf { DefaultFolioScanMonoTypography }
+val LocalFolioColors = staticCompositionLocalOf { LightFolioExtended }
+val LocalFolioCode = staticCompositionLocalOf { DefaultFolioCodeTypography }
 
 @Composable
 fun FolioScanTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) ProofPlateDarkColorScheme else ProofPlateLightColorScheme
-    val extendedColors = if (darkTheme) DarkProofPlateExtended else LightProofPlateExtended
+    val colorScheme = if (darkTheme) FolioDarkColorScheme else FolioLightColorScheme
+    val extendedColors = if (darkTheme) DarkFolioExtended else LightFolioExtended
 
     CompositionLocalProvider(
-        LocalProofPlateColors provides extendedColors,
-        LocalProofPlateMono provides DefaultFolioScanMonoTypography,
+        LocalFolioColors provides extendedColors,
+        LocalFolioCode provides DefaultFolioCodeTypography,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
@@ -31,9 +31,9 @@ fun FolioScanTheme(
 }
 
 object FolioScanTokens {
-    val colors: ProofPlateExtendedColors
-        @Composable get() = LocalProofPlateColors.current
+    val colors: FolioExtendedColors
+        @Composable get() = LocalFolioColors.current
 
-    val mono: FolioScanMonoTypography
-        @Composable get() = LocalProofPlateMono.current
+    val code: FolioCodeTypography
+        @Composable get() = LocalFolioCode.current
 }
